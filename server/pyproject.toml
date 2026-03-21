@@ -8,8 +8,6 @@ dependencies = [
     "nylas>=3.0.0",
     "langchain",
     "langchain-openai",
-    "langchain-community",
-    "faiss-cpu",
     "unstructured[all-docs]",
     "python-dotenv",
     "httpx",
