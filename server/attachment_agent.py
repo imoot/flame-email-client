@@ -52,6 +52,7 @@ async def _answer_image_query(image_bytes: bytes, content_type: str, query: str)
         ])
     ])
     logger.debug("attachment_agent: image LLM done")
+    logger.debug(f"attachment_agent: response={response.content}")
     return response.content
 
 
@@ -95,5 +96,6 @@ async def _answer_document_query(doc_bytes: bytes, content_type: str, query: str
 
     result = await chain.ainvoke(query)
     logger.debug("attachment_agent: chain.ainvoke done")
+    logger.debug(f"attachment_agent: response={result}")
 
     return result
