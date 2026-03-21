@@ -1,0 +1,26 @@
+services:
+  server:
+    build:
+      context: ./server
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      DAILY_API_URL: https://api.daily.co/v1
+
+  client:
+    build:
+      context: ./client
+      args:
+        # NEXT_PUBLIC_API_URL is inlined at build time — points to the server
+        # as seen from the user's browser, so use localhost (not the service name).
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    environment:
+      # BOT_START_URL is used server-side by the Next.js route handler,
+      # so it uses the Docker internal service name.
+      BOT_START_URL: http://server:8000/start
+    depends_on:
+      - server
