@@ -53,7 +53,7 @@ DAILY_API_KEY=your_daily_api_key
 docker compose up --build
 ```
 
-This builds and starts both the backend (port 8000) and the Next.js frontend (port 3000). Open [http://localhost:3000](http://localhost:3000) in your browser. The app connects automatically and the bot will greet you with a summary of your inbox.
+This builds and starts both the backend (port 8000) and the Next.js frontend (port 3000). Open [http://localhost:3000](http://localhost:3000) in your browser. Your inbox loads immediately on the page. Click **Connect** to start the voice session — the bot will greet you and you can begin issuing voice commands.
 
 On subsequent runs you can omit `--build` unless dependencies have changed:
 
@@ -102,4 +102,4 @@ Browser (Next.js)  ←── WebRTC (Daily) ───→  FastAPI Server (main.p
 
 - The **frontend** renders the current view (inbox list, message, or composition) and streams audio via WebRTC.
 - The **server** runs both the Pipecat voice pipeline and the email API in a single process. When the frontend connects, the server creates a Daily WebRTC room and spins up a bot session as an asyncio background task.
-- The **bot** pipeline runs Deepgram STT → GPT-4o LLM with tools → Deepgram TTS, and communicates UI changes to the browser via RTVI messages over the WebRTC data channel.
+- The **bot** pipeline runs Deepgram STT → GPT-4o LLM with tools → Deepgram TTS, and communicates UI changes to the browser via RTVI messages over the WebRTC data channel. Tool logic lives in `server/bot_tools.py`; the pipeline wiring and event handlers live in `server/bot.py`.

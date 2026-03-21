@@ -82,14 +82,19 @@ transport.input()
   → transport.output()
 ```
 
-### LLM Tools (registered in `bot.py`)
-1. `show_list_view` — fetch messages → send `navigate` RTVI frame
-2. `show_message_view` — fetch full message → send `navigate` RTVI frame
-3. `show_composition_view` — open compose view (optional pre-fill)
-4. `update_composition` — update a single draft field (to/cc/bcc/subject/body)
-5. `send_message` — send email (requires user confirmation)
-6. `delete_message` — delete email (requires user confirmation)
-7. `ask_attachment_agent` — RAG pipeline for docs, multimodal for images
+### LLM Tools (defined in `bot_tools.py`, registered in `bot.py`)
+
+Tools are defined as `DirectFunction`s in `server/bot_tools.py`. Each function's JSON schema is auto-extracted from its type hints and docstring via `DirectFunctionWrapper`, eliminating manual `FunctionSchema` declarations. Tools are registered with `llm.register_direct_function()` and conclude by calling `params.result_callback(result)` so the LLM generates the spoken response.
+
+1. `show_list_view` — fetch messages → send `navigate` RTVI frame → callback `"success"`
+2. `show_message_view` — fetch full message → send `navigate` RTVI frame → callback `"success"`
+3. `show_composition_view` — open compose view (optional pre-fill) → callback `"success"`
+4. `update_composition` — update a single draft field (to/cc/bcc/subject/body) → callback `"success"`
+5. `send_message` — send email (requires user confirmation) → callback `"Message sent."` or `"Message cancelled."`
+6. `delete_message` — delete email (requires user confirmation) → callback `"Message deleted."` or `"Deletion cancelled."`
+7. `ask_attachment_agent` — RAG pipeline for docs, multimodal for images → callback with answer text
+
+The `on_function_calls_started` event handler in `bot.py` pushes an early TTS frame ("Let me analyze the document…") when `ask_attachment_agent` is invoked, before the tool executes.
 
 ### RTVI Message Protocol (WebRTC data channel)
 **Bot → Browser:**
@@ -129,7 +134,8 @@ Manages three views (`list`, `message`, `composition`) and dialog state. RTVI me
 
 | File | Purpose |
 |------|---------|
-| `server/bot.py` | Pipecat pipeline, all LLM tools, confirmation flows, RTVI handlers |
+| `server/bot.py` | Pipecat pipeline, tool registration, confirmation flows, RTVI handlers |
+| `server/bot_tools.py` | LLM tool functions (DirectFunctions), confirmation state dicts |
 | `server/main.py` | FastAPI app — email API routes + `/start` bot launcher |
 | `server/attachment_agent.py` | RAG + multimodal attachment QA |
 | `server/nylas_client.py` | Nylas SDK init + attachment download helper |
@@ -142,3 +148,4 @@ Manages three views (`list`, `message`, `composition`) and dialog state. RTVI me
 - Backend uses `pytest` with `asyncio_mode = auto` (see `server/pytest.ini`). Fixtures in `server/tests/conftest.py` provide `mock_nylas`.
 - Frontend uses Jest with `@testing-library/react`. Pipecat client is mocked in `client/src/__mocks__/@pipecat-ai/client-react.ts`.
 - Both test suites mock external services (Nylas, Daily, Deepgram, OpenAI).
+- Bot tool tests (`test_bot_tools.py`) import from `server.bot_tools` and patch `server.bot_tools.httpx.AsyncClient`. Each test sets `params.result_callback = AsyncMock()` and asserts it was called with the expected result string.

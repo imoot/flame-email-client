@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 @pytest.fixture
 def mock_nylas():
     """Return a fully mocked Nylas client."""
-    with patch("server.nylas_client.client") as mock:
+    with patch("server.main.nylas") as mock:
         yield mock
 
 

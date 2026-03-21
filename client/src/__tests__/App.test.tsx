@@ -1,4 +1,4 @@
-import { render, act } from '@testing-library/react';
+import { render } from '@testing-library/react';
 import '@testing-library/jest-dom';
 
 let serverMessageHandler: (msg: any) => void;
@@ -18,7 +18,7 @@ jest.mock('@pipecat-ai/client-react', () => ({
   }),
 }));
 
-// Mock fetch for /api/connect
+// Mock fetch for /api/connect and /messages
 global.fetch = jest.fn().mockResolvedValue({
   json: () => Promise.resolve({ roomUrl: 'http://room', token: 'tok' }),
   ok: true,
@@ -41,7 +41,7 @@ test('navigate:message renders MessageView', async () => {
 
 test('confirm_delete shows ConfirmDialog', async () => {
   // This tests the dialog rendering logic
+  // With state='ready', the PTT button renders
   const { getByRole } = render(<App />);
-  // App renders initially without dialog
   expect(getByRole('button')).toBeInTheDocument(); // PTT button
 });

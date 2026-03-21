@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import './globals.css';
+import '@pipecat-ai/voice-ui-kit/styles';
 
 export const metadata: Metadata = {
   title: 'Flame — Voice Email',

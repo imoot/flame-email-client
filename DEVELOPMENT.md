@@ -7,7 +7,8 @@ flame/
 ├── server/                        # FastAPI backend — email API + voice bot
 │   ├── __init__.py
 │   ├── main.py                    # Route handlers + bot session launcher
-│   ├── bot.py                     # Pipecat pipeline and LLM tools
+│   ├── bot.py                     # Pipecat pipeline, tool registration, RTVI handlers
+│   ├── bot_tools.py               # LLM tool functions (DirectFunctions) + confirmation state
 │   ├── nylas_client.py            # Nylas SDK wrapper
 │   ├── attachment_agent.py        # LangChain RAG pipeline
 │   ├── pyproject.toml
@@ -59,11 +60,12 @@ flame/
 
 ### Startup sequence
 
-1. The Next.js app mounts and `POST`s to `/api/connect`.
-2. The Next.js route handler (`client/src/app/api/connect/route.ts`) forwards the request to `BOT_START_URL` — the FastAPI server's `POST /start` endpoint.
-3. `POST /start` creates a Daily WebRTC room via `DailyRESTHelper`, mints a user token and a bot token, fires `run_bot_session(room_url, bot_token)` as an asyncio background task, and returns `{room_url, token: user_token}` to the frontend.
-4. The browser joins the Daily room using the returned credentials.
-5. `on_client_connected` fires in `server/bot.py` → fetches the inbox from `GET /messages` → injects it into the LLM context → the LLM greets the user.
+1. The Next.js app mounts and fetches `GET /messages?in_folder=inbox&limit=10` directly from the backend to populate the initial inbox list view.
+2. When the user clicks **Connect**, the frontend `POST`s to `/api/connect`.
+3. The Next.js route handler (`client/src/app/api/connect/route.ts`) forwards the request to `BOT_START_URL` — the FastAPI server's `POST /start` endpoint.
+4. `POST /start` creates a Daily WebRTC room via `DailyRESTHelper`, mints a user token and a bot token, fires `run_bot_session(room_url, bot_token)` as an asyncio background task, and returns `{room_url, token: user_token}` to the frontend.
+5. The browser joins the Daily room using the returned credentials.
+6. `on_client_connected` fires in `server/bot.py` → fetches the inbox from `GET /messages` → injects it into the LLM context → the LLM greets the user.
 
 ### Bot session lifecycle (`server/main.py` + `server/bot.py`)
 
@@ -108,17 +110,19 @@ The bot and frontend communicate over the WebRTC data channel using RTVI message
 
 ### LLM tools
 
-All tools are registered on `OpenAILLMService` and run as async functions in `server/bot.py`. Tools that require user confirmation (`send_message`, `delete_message`) use an `asyncio.Event` to suspend execution until the browser sends back a `confirm_result` message.
+Tools are defined in `server/bot_tools.py` as `DirectFunction`s and registered in `server/bot.py` via `llm.register_direct_function()`. Each function's JSON schema is auto-extracted from its type hints and docstring by `DirectFunctionWrapper` — there are no manual `FunctionSchema` declarations. Tools conclude by calling `await params.result_callback(result)`, which returns the result to the LLM so it can generate the spoken response.
 
-| Tool | What it does |
-|---|---|
-| `show_list_view` | Fetches `GET /messages` and sends a `navigate` frame |
-| `show_message_view` | Fetches `GET /messages/{id}` and sends a `navigate` frame |
-| `show_composition_view` | Sends a `navigate` frame with an empty or pre-filled draft |
-| `update_composition` | Sends an `update_draft` frame to update one field |
-| `send_message` | Sends `confirm_send`, awaits confirmation, then `POST /messages` |
-| `delete_message` | Sends `confirm_delete`, awaits confirmation, then `DELETE /messages/{id}` |
-| `ask_attachment_agent` | Speaks a loading message, then `POST /attachments/query` |
+Tools that require user confirmation (`send_message`, `delete_message`) use an `asyncio.Event` to suspend execution until the browser sends back a `confirm_result` message. The confirmation state dicts (`_pending_confirmations`, `_confirmation_results`) live in `bot_tools.py` and are imported by `bot.py`'s RTVI message handler.
+
+| Tool | What it does | Result passed to callback |
+|---|---|---|
+| `show_list_view` | Fetches `GET /messages`, sends a `navigate` frame | `"success"` |
+| `show_message_view` | Fetches `GET /messages/{id}`, sends a `navigate` frame | `"success"` |
+| `show_composition_view` | Sends a `navigate` frame with an empty or pre-filled draft | `"success"` |
+| `update_composition` | Sends an `update_draft` frame to update one field | `"success"` |
+| `send_message` | Sends `confirm_send`, awaits confirmation, then `POST /messages` | `"Message sent."` or `"Message cancelled."` |
+| `delete_message` | Sends `confirm_delete`, awaits confirmation, then `DELETE /messages/{id}` | `"Message deleted."` or `"Deletion cancelled."` |
+| `ask_attachment_agent` | `POST /attachments/query`; an `on_function_calls_started` handler in `bot.py` speaks a loading message before the tool runs | answer text |
 
 ### Attachment agent (`server/attachment_agent.py`)
 
@@ -205,11 +209,11 @@ uv run pytest tests/ -v
 
 - `test_routes.py` — all FastAPI endpoints via `httpx.AsyncClient` with a mocked Nylas client. Covers happy paths and the 404 error case.
 - `test_bot_gate.py` — verifies `PushToTalkGate` suppresses audio when closed, opens on a `push_to_talk` start message, passes audio when open, and closes on stop.
-- `test_bot_tools.py` — verifies `show_list_view` calls the backend and pushes a `navigate` frame; `send_message` suspends until confirmation and then posts; `delete_message` speaks "cancelled" on denial; `ask_attachment_agent` pushes the loading TTS frame before calling the backend.
+- `test_bot_tools.py` — verifies `show_list_view` calls the backend, pushes a `navigate` frame, and calls `result_callback("success")`; `send_message` suspends until confirmation and calls `result_callback("Message sent.")`; `delete_message` calls `result_callback("Deletion cancelled.")` on denial; `ask_attachment_agent` calls `result_callback` with the answer text.
 - `test_attachment_agent.py` — RAG document pipeline, multimodal image path, and the image/document routing branch.
 - `test_nylas_client.py` — verifies the module exports the expected names.
 
-The `mock_nylas` fixture in `conftest.py` patches `server.nylas_client.client`, which propagates to `server.main` and `server.attachment_agent` through their imports. Bot tool tests patch `server.bot.httpx.AsyncClient` to intercept HTTP calls to the email API.
+The `mock_nylas` fixture in `conftest.py` patches `server.nylas_client.client`, which propagates to `server.main` and `server.attachment_agent` through their imports. Bot tool tests patch `server.bot_tools.httpx.AsyncClient` to intercept HTTP calls to the email API.
 
 The tool tests drive the `asyncio.Event` confirmation pattern by creating a background task that fires the event after a short sleep.
 

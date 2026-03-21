@@ -1,7 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { usePipecatClient } from '@pipecat-ai/client-react';
+import {
+  Button,
+  ClientStatus,
+  ConnectButton,
+  TranscriptOverlay,
+} from '@pipecat-ai/voice-ui-kit';
 import { Message, Draft, DialogState } from '../../types';
 import { ListView } from './ListView';
 import { MessageView } from './MessageView';
@@ -16,11 +22,16 @@ interface ViewData {
   composition?: Draft;
 }
 
+interface AppProps {
+  onConnect?: () => void;
+  onDisconnect?: () => void;
+}
+
 const PushToTalkButton = () => {
   const client = usePipecatClient();
   const [talking, setTalking] = useState(false);
   const isReady = client?.state === 'ready';
-  const isConnecting = !!client && client.state !== 'ready' && client.state !== 'error';
+  const isConnecting = !!client && client.state !== 'ready' && client.state !== 'error' && client.state !== 'disconnected';
 
   const startTalk = useCallback(() => {
     if (!isReady) return;
@@ -37,51 +48,30 @@ const PushToTalkButton = () => {
   const label = talking ? 'Release to Send' : isConnecting ? 'Connecting…' : 'Hold to Talk';
 
   return (
-    <button
+    <Button
+      variant={talking ? 'destructive' : 'primary'}
+      size="lg"
       disabled={!isReady}
       onMouseDown={startTalk}
       onMouseUp={stopTalk}
       onTouchStart={startTalk}
       onTouchEnd={stopTalk}
-      className={`px-8 py-4 rounded-full text-white font-semibold text-sm select-none transition-all
-        ${talking ? 'bg-red-500 scale-105' : 'bg-blue-600 hover:bg-blue-700'}
-        ${!isReady ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
+      className="rounded-full px-8 select-none"
     >
       {label}
-    </button>
+    </Button>
   );
 };
 
-export default function App() {
+export default function App({ onConnect, onDisconnect }: AppProps) {
   const client = usePipecatClient();
   const [currentView, setCurrentView] = useState<CurrentView>('list');
   const [viewData, setViewData] = useState<ViewData>({
     list: { query_label: 'Inbox', messages: [], total: 0, offset: 0 },
   });
   const [dialog, setDialog] = useState<DialogState | null>(null);
-  const [connected, setConnected] = useState(false);
-  const connectCalled = useRef(false);
 
-  // Connect on mount
-  useEffect(() => {
-    if (connectCalled.current || !client) return;
-    if (client.state !== 'disconnected') return;
-    connectCalled.current = true;
-
-    async function connect() {
-      try {
-        const resp = await fetch('/api/connect', { method: 'POST' });
-        const data = await resp.json();
-        if (data.error) throw new Error(data.error);
-        await client!.connect(data);
-        setConnected(true);
-      } catch (err) {
-        console.error('Failed to connect:', err);
-        connectCalled.current = false;
-      }
-    }
-    connect();
-  }, [client]);
+  const isReady = client?.state === 'ready';
 
   // Register server message handler
   useEffect(() => {
@@ -120,16 +110,32 @@ export default function App() {
     };
   }, [client]);
 
-  const handleDialogConfirm = () => setDialog(null);
-  const handleDialogCancel = () => setDialog(null);
+  // Fetch initial inbox on mount
+  useEffect(() => {
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || '';
+    fetch(`${apiUrl}/messages?in_folder=inbox&limit=10`)
+      .then((r) => r.json())
+      .then((data) => {
+        setViewData((prev) => ({
+          ...prev,
+          list: {
+            query_label: 'Inbox',
+            messages: data.messages ?? [],
+            total: data.total ?? 0,
+            offset: 0,
+          },
+        }));
+      })
+      .catch((err) => console.error('Failed to load initial inbox:', err));
+  }, []);
 
   const listData = viewData.list || { query_label: 'Inbox', messages: [], total: 0, offset: 0 };
   const page = Math.floor(listData.offset / 10);
 
   return (
     <div className="flex flex-col h-screen bg-white">
-      {/* Scrollable view area */}
-      <div className="flex-1 overflow-y-auto">
+      {/* Scrollable view area with transcript overlay */}
+      <div className="relative flex-1 overflow-y-auto">
         {currentView === 'list' && (
           <ListView
             query={listData.query_label}
@@ -144,11 +150,18 @@ export default function App() {
         {currentView === 'composition' && viewData.composition && (
           <CompositionView draft={viewData.composition} />
         )}
+        <div className="absolute bottom-0 left-0 right-0 px-4 pb-2 pointer-events-none">
+          <TranscriptOverlay participant="remote" size="md" />
+        </div>
       </div>
 
-      {/* Footer with PTT button */}
-      <div className="border-t border-gray-200 bg-white px-4 py-4 flex items-center justify-center">
-        <PushToTalkButton />
+      {/* Footer */}
+      <div className="border-t border-gray-200 bg-white px-4 py-3 flex flex-col items-center gap-2">
+        <ClientStatus />
+        {isReady
+          ? <PushToTalkButton />
+          : <ConnectButton onConnect={onConnect} onDisconnect={onDisconnect} />
+        }
       </div>
 
       {/* Confirm dialog overlay */}
@@ -156,8 +169,8 @@ export default function App() {
         <ConfirmDialog
           type={dialog.type}
           payload={dialog.payload}
-          onConfirm={handleDialogConfirm}
-          onCancel={handleDialogCancel}
+          onConfirm={() => setDialog(null)}
+          onCancel={() => setDialog(null)}
         />
       )}
     </div>

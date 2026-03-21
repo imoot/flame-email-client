@@ -24,13 +24,13 @@ async def test_gate_suppresses_audio_when_closed(gate):
 
 
 async def test_gate_opens_on_start_message(gate):
-    msg = RTVIClientMessageFrame(type="push_to_talk", data={"state": "start"})
+    msg = RTVIClientMessageFrame(msg_id="test", type="push_to_talk", data={"state": "start"})
     await gate.process_frame(msg, None)
     assert gate._gate_opened is True
 
 
 async def test_gate_passes_audio_when_open(gate):
-    open_msg = RTVIClientMessageFrame(type="push_to_talk", data={"state": "start"})
+    open_msg = RTVIClientMessageFrame(msg_id="test", type="push_to_talk", data={"state": "start"})
     await gate.process_frame(open_msg, None)
     frame = InputAudioRawFrame(audio=b"pcm", sample_rate=16000, num_channels=1)
     await gate.process_frame(frame, None)
@@ -38,8 +38,8 @@ async def test_gate_passes_audio_when_open(gate):
 
 
 async def test_gate_closes_on_stop_message(gate):
-    open_msg = RTVIClientMessageFrame(type="push_to_talk", data={"state": "start"})
+    open_msg = RTVIClientMessageFrame(msg_id="test", type="push_to_talk", data={"state": "start"})
     await gate.process_frame(open_msg, None)
-    close_msg = RTVIClientMessageFrame(type="push_to_talk", data={"state": "stop"})
+    close_msg = RTVIClientMessageFrame(msg_id="test", type="push_to_talk", data={"state": "stop"})
     await gate.process_frame(close_msg, None)
     assert gate._gate_opened is False

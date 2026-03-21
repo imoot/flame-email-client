@@ -58,11 +58,7 @@ async def start_bot(background_tasks: BackgroundTasks):
 
 
 def _format_email_address(addr) -> dict:
-    return {"name": addr.name or "", "email": addr.email or ""}
-
-
-def _format_attachment_summary(att) -> dict:
-    return {"id": att.id, "filename": att.filename or ""}
+    return {"name": addr.get("name") or "", "email": addr.get("email") or ""}
 
 
 def _format_attachment_full(att) -> dict:
@@ -96,9 +92,8 @@ async def list_messages(
     filename: Optional[str] = None,
     any_email: Optional[str] = None,
     limit: int = Query(default=10, le=50),
-    offset: int = Query(default=0),
 ):
-    query_params = {"limit": limit, "offset": offset}
+    query_params = {"limit": limit}
     if subject:
         query_params["subject"] = subject
     if from_address:
@@ -110,17 +105,15 @@ async def list_messages(
     if bcc_address:
         query_params["bcc"] = bcc_address
     if in_folder:
-        query_params["in"] = in_folder
+        query_params["in"] = in_folder.upper()
     if unread is not None:
         query_params["unread"] = unread
     if starred is not None:
         query_params["starred"] = starred
-    if filename:
-        query_params["filename"] = filename
     if any_email:
-        query_params["any_email"] = any_email
+        query_params["any_email"] = [any_email]
 
-    result = nylas.messages.list(identifier=GRANT_ID, query_params=query_params)
+    result = nylas.messages.list(GRANT_ID, query_params=query_params)
     messages = []
     for m in result.data:
         messages.append({
@@ -128,21 +121,16 @@ async def list_messages(
             "subject": m.subject or "",
             "from": [_format_email_address(a) for a in (m.from_ or [])],
             "date": _ts_to_iso(m.date),
-            "attachments": [_format_attachment_summary(a) for a in (m.attachments or [])],
+            "attachments": [_format_attachment_full(a) for a in (m.attachments or [])],
         })
 
-    # Attempt to get total count; Nylas v3 may provide it via request_id or not
-    total = len(messages)
-    if hasattr(result, 'count') and result.count is not None:
-        total = result.count
-
-    return {"messages": messages, "total": total}
+    return {"messages": messages, "total": len(messages)}
 
 
 @app.get("/messages/{message_id}")
 async def get_message(message_id: str):
     try:
-        result = nylas.messages.find(identifier=GRANT_ID, message_id=message_id)
+        result = nylas.messages.find(GRANT_ID, message_id)
         m = result.data
         return {
             "id": m.id,
@@ -162,7 +150,7 @@ async def get_message(message_id: str):
 @app.delete("/messages/{message_id}", status_code=204)
 async def delete_message(message_id: str):
     try:
-        nylas.messages.destroy(identifier=GRANT_ID, message_id=message_id)
+        nylas.messages.destroy(GRANT_ID, message_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=str(e))
     return Response(status_code=204)
@@ -190,7 +178,10 @@ async def send_message(payload: SendMessageRequest):
         "subject": payload.subject,
         "body": payload.body,
     }
-    result = nylas.messages.send(identifier=GRANT_ID, request_body=request_body)
+    try:
+        result = nylas.messages.send(GRANT_ID, request_body=request_body)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
     m = result.data
     return {
         "id": m.id,

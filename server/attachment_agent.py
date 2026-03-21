@@ -20,8 +20,8 @@ load_dotenv(override=True)
 
 async def run_attachment_agent(attachment_id: str, message_id: str, query: str) -> str:
     attachment_meta = nylas_client.client.attachments.find(
-        identifier=nylas_client.GRANT_ID,
-        attachment_id=attachment_id,
+        nylas_client.GRANT_ID,
+        attachment_id,
         query_params={"message_id": message_id},
     )
     content_type = attachment_meta.data.content_type
@@ -40,7 +40,7 @@ async def _answer_image_query(image_bytes: bytes, content_type: str, query: str)
     response = await llm.ainvoke([
         HumanMessage(content=[
             {"type": "text", "text": query},
-            {"type": "image_url", "image_url": {"url": f"data:{content_type};base64,{b64}"}},
+            {"type": "image_url", "image_url": {"url": f"data:{content_type.split(';')[0].strip()};base64,{b64}"}},
         ])
     ])
     return response.content

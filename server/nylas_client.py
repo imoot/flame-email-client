@@ -9,9 +9,9 @@ GRANT_ID = os.getenv("NYLAS_GRANT_ID")
 
 
 def download_attachment(attachment_id: str, message_id: str) -> bytes:
-    attachment_data = client.attachments.download_data(
-        identifier=GRANT_ID,
-        attachment_id=attachment_id,
+    attachment_data = client.attachments.download_bytes(
+        GRANT_ID,
+        attachment_id,
         query_params={"message_id": message_id},
     )
     return attachment_data

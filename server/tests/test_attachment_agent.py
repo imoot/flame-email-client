@@ -21,7 +21,7 @@ async def test_document_rag_pipeline():
         patch("server.attachment_agent.FAISS") as mock_faiss,
         patch("server.attachment_agent.OpenAIEmbeddings"),
         patch("server.attachment_agent.ChatOpenAI"),
-        patch("server.attachment_agent._build_rag_chain", return_value=AsyncMock(return_value=expected_answer)),
+        patch("server.attachment_agent._build_rag_chain", return_value=MagicMock(ainvoke=AsyncMock(return_value=expected_answer))),
     ):
         mock_retriever = MagicMock()
         mock_faiss.from_documents.return_value.as_retriever.return_value = mock_retriever
@@ -44,6 +44,22 @@ async def test_image_multimodal_path():
     image_block = call_args[0].content[1]
     assert image_block["type"] == "image_url"
     assert image_block["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+async def test_image_content_type_params_stripped():
+    fake_jpeg = b"\xff\xd8\xff"
+    mock_response = MagicMock(content="A portrait.")
+
+    with patch("server.attachment_agent.ChatOpenAI") as mock_llm_cls:
+        mock_llm = AsyncMock()
+        mock_llm.ainvoke.return_value = mock_response
+        mock_llm_cls.return_value = mock_llm
+        result = await _answer_image_query(fake_jpeg, 'image/jpeg; name="portrait.jpg"', "Describe this.")
+
+    assert result == "A portrait."
+    call_args = mock_llm.ainvoke.call_args[0][0]
+    image_block = call_args[0].content[1]
+    assert image_block["image_url"]["url"].startswith("data:image/jpeg;base64,")
 
 
 async def test_branch_routing_image():
