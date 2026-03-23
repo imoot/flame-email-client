@@ -45,8 +45,10 @@ Copy `.env.example` to `.env` (root for Docker, `server/.env` and `client/.env` 
 |----------|---------|
 | `NYLAS_API_KEY` | Email API access |
 | `NYLAS_GRANT_ID` | Email account identifier |
-| `OPENAI_API_KEY` | GPT-4o LLM |
-| `DEEPGRAM_API_KEY` | STT/TTS |
+| `OPENAI_API_KEY` | OpenAI API access |
+| `LLM_MODEL_NAME` | OpenAI model name |
+| `DEEPGRAM_API_KEY` | STT |
+| `CARTESIA_API_KEY` | TTS |
 | `DAILY_API_KEY` | WebRTC rooms |
 
 For local client dev, also set in `client/.env`:
@@ -77,8 +79,8 @@ transport.input()
   → PushToTalkGate (suppresses audio when PTT not held)
   → DeepgramSTTService
   → LLMContextAggregator
-  → OpenAILLMService (GPT-4o, function calling)
-  → DeepgramTTSService
+  → OpenAILLMService (function calling)
+  → CartesiaTTSService
   → transport.output()
 ```
 
@@ -125,7 +127,7 @@ Tools that need confirmation (`send_message`, `delete_message`) use an `asyncio.
 ### Attachment Agent (`server/attachment_agent.py`)
 Routes attachment queries by type:
 - **Documents** (PDF, DOCX, etc.) → LangChain RAG pipeline with FAISS vector store + OpenAI embeddings
-- **Images** → GPT-4o multimodal (base64 encoded)
+- **Images** → OpenAI multimodal (base64 encoded)
 
 ### Frontend State (`client/src/app/components/App.tsx`)
 Manages three views (`list`, `message`, `composition`) and dialog state. RTVI messages from the bot drive view transitions and draft updates. The Pipecat client (`@pipecat-ai/client-react`) handles WebRTC and the RTVI data channel.

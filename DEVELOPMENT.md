@@ -80,8 +80,8 @@ transport.input()
   → PushToTalkGate        # suppresses audio frames while button is not held
   → DeepgramSTTService    # speech → text
   → LLMContextAggregator  # builds message history
-  → OpenAILLMService      # GPT-4o with function calling
-  → DeepgramTTSService    # text → speech
+  → OpenAILLMService      # OpenAI LLM with function calling
+  → CartesiaTTSService    # text → speech
   → transport.output()
   → LLMContextAggregator  # records assistant turn
 ```
@@ -127,7 +127,7 @@ Tools that require user confirmation (`send_message`, `delete_message`) use an `
 ### Attachment agent (`server/attachment_agent.py`)
 
 Routes on `content_type`:
-- **Image** (`image/*`) — encodes bytes as base64 and passes directly to GPT-4o as a multimodal message.
+- **Image** (`image/*`) — encodes bytes as base64 and passes directly to the OpenAI model as a multimodal message.
 - **Document** (everything else) — partitions with Unstructured, chunks by title, embeds with `text-embedding-3-small`, stores in an in-memory FAISS index, and answers via a RAG chain.
 
 ### Email API (`server/main.py` + `server/nylas_client.py`)
@@ -154,8 +154,10 @@ Edit `server/.env` and replace the placeholder values:
 NYLAS_API_KEY=your_nylas_api_key
 NYLAS_GRANT_ID=your_nylas_grant_id
 OPENAI_API_KEY=your_openai_api_key
+LLM_MODEL_NAME=your-model-type
 DEEPGRAM_API_KEY=your_deepgram_api_key
 DAILY_API_KEY=your_daily_api_key
+CARTESIA_API_KEY=your_cartesia_api_key
 ```
 
 Create `client/.env` with the following (these defaults work for local development without any changes):
@@ -247,7 +249,9 @@ When running via Docker Compose, all server secrets are read from `.env` at the 
 | `NYLAS_API_KEY` | Nylas API key |
 | `NYLAS_GRANT_ID` | Grant ID of the connected email account |
 | `OPENAI_API_KEY` | OpenAI API key (LLM + attachment agent) |
-| `DEEPGRAM_API_KEY` | Deepgram API key (STT + TTS) |
+| `LLM_MODEL_NAME` | OpenAI model name |
+| `DEEPGRAM_API_KEY` | Deepgram API key (STT) |
+| `CARTESIA_API_KEY` | Cartesia API key (TTS) |
 | `DAILY_API_KEY` | Daily API key (WebRTC room creation) |
 | `DAILY_API_URL` | Daily REST API base URL (default: `https://api.daily.co/v1`) |
 

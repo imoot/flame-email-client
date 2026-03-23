@@ -28,7 +28,7 @@ async def test_show_list_view_calls_backend_and_pushes_frame():
     pushed = params.llm.queue_frame.call_args[0][0]
     assert pushed.data["type"] == "navigate"
     assert pushed.data["data"]["view"] == "list"
-    params.result_callback.assert_called_once_with("success")
+    params.result_callback.assert_called_once_with(mock_response)
 
 
 async def test_send_message_confirmed():
@@ -55,7 +55,7 @@ async def test_send_message_confirmed():
         if hasattr(c[0][0], "data") and isinstance(c[0][0].data, dict) and "type" in c[0][0].data
     ]
     assert "confirm_send" in calls
-    params.result_callback.assert_called_once_with("Message sent.")
+    params.result_callback.assert_called_once_with({"result": "Message sent successfully."})
 
 
 async def test_delete_message_cancelled():
@@ -72,19 +72,14 @@ async def test_delete_message_cancelled():
     asyncio.create_task(simulate_cancel())
     await delete_message(params, message_id="m1", subject="Re: Lunch")
 
-    params.result_callback.assert_called_once_with("Deletion cancelled.")
+    params.result_callback.assert_called_once_with({"result": "Delete message action cancelled."})
 
 
 async def test_ask_attachment_agent_returns_answer_via_callback():
     params = MagicMock()
     params.result_callback = AsyncMock()
 
-    with patch("server.bot_tools.httpx.AsyncClient") as mock_http:
-        mock_http.return_value.__aenter__.return_value.post = AsyncMock(
-            return_value=MagicMock(
-                json=lambda: {"answer": "doc summary"}, raise_for_status=lambda: None
-            )
-        )
+    with patch("server.bot_tools.run_attachment_agent", return_value="doc summary"):
         await ask_attachment_agent(params, attachment_id="att1", message_id="msg1", query="summarize")
 
-    params.result_callback.assert_called_once_with("doc summary")
+    params.result_callback.assert_called_once_with({"result": "doc summary"})

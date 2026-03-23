@@ -6,6 +6,7 @@ import httpx
 from loguru import logger
 from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
 from pipecat.services.llm_service import FunctionCallParams
+from server.attachment_agent import run_attachment_agent
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
 
@@ -71,7 +72,7 @@ async def show_list_view(
             },
         },
     ))
-    await params.result_callback("success")
+    await params.result_callback(data)
 
 
 async def show_message_view(
@@ -95,7 +96,7 @@ async def show_message_view(
     await params.llm.queue_frame(RTVIServerMessageFrame(
         data={"type": "navigate", "data": {"view": "message", "message": message}},
     ))
-    await params.result_callback("success")
+    await params.result_callback(message)
 
 
 async def show_composition_view(
@@ -119,7 +120,7 @@ async def show_composition_view(
     await params.llm.queue_frame(RTVIServerMessageFrame(
         data={"type": "navigate", "data": {"view": "composition", "draft": draft}},
     ))
-    await params.result_callback("success")
+    await params.result_callback(draft)
 
 
 async def update_composition(
@@ -133,10 +134,11 @@ async def update_composition(
         field: The field to update. One of: to, cc, bcc, subject, body
         value: The new value for the field
     """
+    data={"type": "update_draft", "data": {"field": field, "value": value}}
     await params.llm.queue_frame(RTVIServerMessageFrame(
-        data={"type": "update_draft", "data": {"field": field, "value": value}},
+        data=data,
     ))
-    await params.result_callback("success")
+    await params.result_callback(data)
 
 
 async def send_message(
@@ -189,9 +191,9 @@ async def send_message(
                 resp.raise_for_status()
         except Exception as e:
             logger.error(f"send_message backend error: {e}")
-        await params.result_callback("Message sent.")
+        await params.result_callback({"result": "Message sent successfully.", "instruction": "This action may have caused the current view to become stale.  Update the current view for the user."})
     else:
-        await params.result_callback("Message cancelled.")
+        await params.result_callback({"result": "Send message action cancelled."})
 
 
 async def delete_message(
@@ -223,9 +225,9 @@ async def delete_message(
                 resp.raise_for_status()
         except Exception as e:
             logger.error(f"delete_message backend error: {e}")
-        await params.result_callback("Message deleted.")
+        await params.result_callback({"result": "Message deleted successfully.", "instruction": "This action may have caused the current view to become stale.  Update the current view for the user."})
     else:
-        await params.result_callback("Deletion cancelled.")
+        await params.result_callback({"result": "Delete message action cancelled."})
 
 
 async def ask_attachment_agent(
@@ -242,16 +244,13 @@ async def ask_attachment_agent(
         query: The user's question about the attachment content
     """
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await client.post(
-                f"{BACKEND_URL}/attachments/query",
-                json={"attachment_id": attachment_id, "message_id": message_id, "query": query},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            answer = data.get("answer", "I could not find an answer.")
+        loop = asyncio.get_running_loop()
+        answer = await loop.run_in_executor(
+            None, run_attachment_agent, attachment_id, message_id, query
+        )
     except Exception as e:
-        logger.error(f"ask_attachment_agent backend error: {e}")
+        logger.error(f"ask_attachment_agent error: {e}")
         answer = "I encountered an error while analyzing the document."
 
-    await params.result_callback(answer)
+    logger.debug(f"ask_attachment_agent: answer={answer}")
+    await params.result_callback({"result": answer})

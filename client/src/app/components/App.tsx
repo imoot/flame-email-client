@@ -1,10 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePipecatClient } from '@pipecat-ai/client-react';
 import {
   Button,
-  ClientStatus,
   ConnectButton,
   TranscriptOverlay,
 } from '@pipecat-ai/voice-ui-kit';
@@ -30,26 +29,50 @@ interface AppProps {
 const PushToTalkButton = () => {
   const client = usePipecatClient();
   const [talking, setTalking] = useState(false);
+  const buttonPressedRef = useRef(false);
+  const turnStoppedRef = useRef(false);
   const isReady = client?.state === 'ready';
   const isConnecting = !!client && client.state !== 'ready' && client.state !== 'error' && client.state !== 'disconnected';
 
+  const maybeDeactivate = useCallback(() => {
+    if (!buttonPressedRef.current && turnStoppedRef.current) {
+      setTalking(false);
+      turnStoppedRef.current = false;
+    }
+  }, []);
+
   const startTalk = useCallback(() => {
     if (!isReady) return;
+    buttonPressedRef.current = true;
+    turnStoppedRef.current = false;
     setTalking(true);
     client?.sendClientMessage('push_to_talk', { state: 'start' });
   }, [client, isReady]);
 
   const stopTalk = useCallback(() => {
     if (!isReady) return;
-    setTalking(false);
+    buttonPressedRef.current = false;
     client?.sendClientMessage('push_to_talk', { state: 'stop' });
-  }, [client, isReady]);
+    maybeDeactivate();
+  }, [client, isReady, maybeDeactivate]);
 
-  const label = talking ? 'Release to Send' : isConnecting ? 'Connecting…' : 'Hold to Talk';
+  useEffect(() => {
+    if (!client) return;
+    const handleMsg = (msg: any) => {
+      if (msg.type === 'user_turn_stopped') {
+        turnStoppedRef.current = true;
+        maybeDeactivate();
+      }
+    };
+    client.on('serverMessage', handleMsg);
+    return () => { client.off('serverMessage', handleMsg); };
+  }, [client, maybeDeactivate]);
+
+  const label = talking ? 'Listening...' : isConnecting ? 'Connecting…' : 'Press to Talk';
 
   return (
     <Button
-      variant={talking ? 'destructive' : 'primary'}
+      variant={talking ? 'destructive' : isReady ? 'primary' : 'secondary'}
       size="lg"
       disabled={!isReady}
       onMouseDown={startTalk}
@@ -157,11 +180,8 @@ export default function App({ onConnect, onDisconnect }: AppProps) {
 
       {/* Footer */}
       <div className="border-t border-gray-200 bg-white px-4 py-3 flex flex-col items-center gap-2">
-        <ClientStatus />
-        {isReady
-          ? <PushToTalkButton />
-          : <ConnectButton onConnect={onConnect} onDisconnect={onDisconnect} />
-        }
+        <ConnectButton onConnect={onConnect} onDisconnect={onDisconnect} />
+        <PushToTalkButton />
       </div>
 
       {/* Confirm dialog overlay */}

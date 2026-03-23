@@ -62,15 +62,6 @@ async def test_send_message(async_client, mock_nylas):
     mock_nylas.messages.send.assert_called_once()
 
 
-async def test_attachment_query(async_client):
-    with patch("server.main.run_attachment_agent", new=AsyncMock(return_value="Q3 was $5M.")):
-        resp = await async_client.post(
-            "/attachments/query",
-            json={"attachment_id": "att1", "message_id": "msg1", "query": "What were Q3 revenues?"},
-        )
-    assert resp.status_code == 200
-    assert resp.json()["answer"] == "Q3 was $5M."
-
 
 async def test_get_message_not_found(async_client, mock_nylas):
     mock_nylas.messages.find.side_effect = Exception("Not found")

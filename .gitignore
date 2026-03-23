@@ -248,3 +248,4 @@ whisker_setup.py
 prompts/
 .claude/
 .next/
+client/coverage/

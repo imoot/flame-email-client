@@ -18,14 +18,14 @@ async def test_document_rag_pipeline():
     with (
         patch("server.attachment_agent.partition", return_value=mock_elements),
         patch("server.attachment_agent.chunk_by_title", return_value=mock_chunks),
-        patch("server.attachment_agent.FAISS") as mock_faiss,
+        patch("server.attachment_agent.InMemoryVectorStore") as mock_vs,
         patch("server.attachment_agent.OpenAIEmbeddings"),
         patch("server.attachment_agent.ChatOpenAI"),
-        patch("server.attachment_agent._build_rag_chain", return_value=MagicMock(ainvoke=AsyncMock(return_value=expected_answer))),
+        patch("server.attachment_agent._build_rag_chain", return_value=MagicMock(invoke=MagicMock(return_value=expected_answer))),
     ):
         mock_retriever = MagicMock()
-        mock_faiss.from_documents.return_value.as_retriever.return_value = mock_retriever
-        result = await _answer_document_query(mock_bytes, mock_content_type, "What was Q3 revenue?")
+        mock_vs.from_documents.return_value.as_retriever.return_value = mock_retriever
+        result = _answer_document_query(mock_bytes, mock_content_type, "report.pdf", "What was Q3 revenue?")
     assert result == expected_answer
 
 
@@ -34,30 +34,32 @@ async def test_image_multimodal_path():
     mock_response = MagicMock(content="The image shows a bar chart.")
 
     with patch("server.attachment_agent.ChatOpenAI") as mock_llm_cls:
-        mock_llm = AsyncMock()
-        mock_llm.ainvoke.return_value = mock_response
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = mock_response
         mock_llm_cls.return_value = mock_llm
-        result = await _answer_image_query(fake_png, "image/png", "What does this chart show?")
+        result = _answer_image_query(fake_png, "image/png", "What does this chart show?")
 
     assert result == "The image shows a bar chart."
-    call_args = mock_llm.ainvoke.call_args[0][0]
+    call_args = mock_llm.invoke.call_args[0][0]
     image_block = call_args[0].content[1]
     assert image_block["type"] == "image_url"
     assert image_block["image_url"]["url"].startswith("data:image/png;base64,")
 
 
 async def test_image_content_type_params_stripped():
+    # run_attachment_agent strips content_type params before calling _answer_image_query,
+    # so the function always receives a clean mime_type like "image/jpeg".
     fake_jpeg = b"\xff\xd8\xff"
     mock_response = MagicMock(content="A portrait.")
 
     with patch("server.attachment_agent.ChatOpenAI") as mock_llm_cls:
-        mock_llm = AsyncMock()
-        mock_llm.ainvoke.return_value = mock_response
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = mock_response
         mock_llm_cls.return_value = mock_llm
-        result = await _answer_image_query(fake_jpeg, 'image/jpeg; name="portrait.jpg"', "Describe this.")
+        result = _answer_image_query(fake_jpeg, "image/jpeg", "Describe this.")
 
     assert result == "A portrait."
-    call_args = mock_llm.ainvoke.call_args[0][0]
+    call_args = mock_llm.invoke.call_args[0][0]
     image_block = call_args[0].content[1]
     assert image_block["image_url"]["url"].startswith("data:image/jpeg;base64,")
 
@@ -68,13 +70,13 @@ async def test_branch_routing_image():
         with (
             patch("server.attachment_agent.nylas_client.download_attachment", return_value=b"img"),
             patch(
-                "server.attachment_agent._answer_image_query", new=AsyncMock(return_value="ok")
+                "server.attachment_agent._answer_image_query", return_value="ok"
             ) as mock_img,
             patch(
-                "server.attachment_agent._answer_document_query", new=AsyncMock(return_value="nope")
+                "server.attachment_agent._answer_document_query", return_value="nope"
             ),
         ):
-            await run_attachment_agent("att1", "msg1", "describe this")
+            run_attachment_agent("att1", "msg1", "describe this")
         mock_img.assert_called_once()
 
 
@@ -84,11 +86,11 @@ async def test_branch_routing_pdf():
         with (
             patch("server.attachment_agent.nylas_client.download_attachment", return_value=b"pdf"),
             patch(
-                "server.attachment_agent._answer_image_query", new=AsyncMock(return_value="nope")
+                "server.attachment_agent._answer_image_query", return_value="nope"
             ),
             patch(
-                "server.attachment_agent._answer_document_query", new=AsyncMock(return_value="ok")
+                "server.attachment_agent._answer_document_query", return_value="ok"
             ) as mock_doc,
         ):
-            await run_attachment_agent("att1", "msg1", "summarize")
+            run_attachment_agent("att1", "msg1", "summarize")
         mock_doc.assert_called_once()

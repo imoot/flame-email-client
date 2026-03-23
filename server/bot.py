@@ -4,7 +4,6 @@ import os
 import httpx
 from dotenv import load_dotenv
 from loguru import logger
-from pipecat.adapters.schemas.direct_function import DirectFunctionWrapper
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
@@ -23,16 +22,20 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
+    UserTurnStoppedMessage,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-from pipecat.processors.frameworks.rtvi import RTVIClientMessageFrame
+from pipecat.processors.frameworks.rtvi import RTVIClientMessageFrame, RTVIServerMessageFrame
 from pipecat.services.deepgram.stt import DeepgramSTTService
-from pipecat.services.deepgram.tts import DeepgramTTSService
+from pipecat.services.cartesia.tts import CartesiaTTSService
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.transports.daily.transport import DailyParams
 from pipecat.transports.daily.transport import DailyTransport
-from pipecat.frames.frames import FunctionCallFromLLM
+from pipecat.frames.frames import FunctionCallFromLLM                                                                                                   
+
+from pipecat.turns.user_stop.base_user_turn_stop_strategy import BaseUserTurnStopStrategy
+
 
 from server.bot_tools import (
     ask_attachment_agent,
@@ -73,6 +76,8 @@ class PushToTalkGate(FrameProcessor):
     def __init__(self):
         super().__init__()
         self._gate_opened = False
+        self._button_released = False
+        self._turn_stopped = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -96,15 +101,27 @@ class PushToTalkGate(FrameProcessor):
         else:
             await self.push_frame(frame, direction)
 
+    def notify_turn_stopped(self):
+        self._turn_stopped = True
+        if self._button_released:
+            self._gate_opened = False
+            logger.info("Input gate closed - turn ended and button already released")
+
     def _handle_rtvi_frame(self, frame: RTVIClientMessageFrame):
         if frame.type == "push_to_talk" and frame.data:
             data = frame.data
             if data.get("state") == "start":
                 self._gate_opened = True
+                self._button_released = False
+                self._turn_stopped = False
                 logger.info("Input gate opened - user started talking")
             elif data.get("state") == "stop":
-                self._gate_opened = False
-                logger.info("Input gate closed - user stopped talking")
+                self._button_released = True
+                if self._turn_stopped:
+                    self._gate_opened = False
+                    logger.info("Input gate closed - button released after turn ended")
+                else:
+                    logger.info("Button released - waiting for turn to end before closing gate")
 
 
 async def fetch_inbox_messages() -> dict | None:
@@ -122,17 +139,25 @@ async def run_bot(transport: BaseTransport):
     logger.info("Starting Flame bot")
 
     stt = DeepgramSTTService(api_key=os.getenv("DEEPGRAM_API_KEY"))
-    tts = DeepgramTTSService(api_key=os.getenv("DEEPGRAM_API_KEY"))
+    tts = CartesiaTTSService(
+        api_key=os.getenv("CARTESIA_API_KEY"),
+        settings=CartesiaTTSService.Settings(
+            voice="71a7ad14-091c-4e8e-a314-022ece01c121",  # British Reading Lady
+        ),
+    )
     llm = OpenAILLMService(
         api_key=os.getenv("OPENAI_API_KEY"),
         settings=OpenAILLMService.Settings(
             system_instruction=SYSTEM_PROMPT,
-            model="gpt-4o",
+            model=os.getenv("LLM_MODEL_NAME", "gpt-4o-mini"),
         ),
     )
 
     for fn in _TOOL_FUNCTIONS:
-        llm.register_direct_function(fn)
+        if fn is ask_attachment_agent:
+            llm.register_direct_function(fn, timeout_secs=125.0)
+        else:
+            llm.register_direct_function(fn)
 
     push_to_talk_gate = PushToTalkGate()
 
@@ -155,11 +180,18 @@ async def run_bot(transport: BaseTransport):
 
     task = PipelineTask(pipeline, params=PipelineParams(enable_metrics=True))
 
-    @llm.event_handler("on_function_calls_started")
-    async def on_function_calls_started(service, function_calls: list[FunctionCallFromLLM]):
-        for function_call in function_calls:
-            if function_call.function_name == "ask_attachment_agent":
-                await tts.queue_frame(TTSSpeakFrame("Let me analyze the document. This may take extra time."))
+    @user_aggregator.event_handler("on_user_turn_stopped")
+    async def on_user_turn_stopped(aggregator, strategy: BaseUserTurnStopStrategy, message: UserTurnStoppedMessage):
+        push_to_talk_gate.notify_turn_stopped()
+        await task.queue_frames([RTVIServerMessageFrame(
+            data={"type": "user_turn_stopped", "data": {}}
+        )])
+
+    @llm.event_handler("on_function_calls_started")                                                                                                    
+    async def on_function_calls_started(service, function_calls: list[FunctionCallFromLLM]):                                                           
+        for function_call in function_calls:                                                                                                           
+            if function_call.function_name == "ask_attachment_agent":                                                                                  
+                await tts.queue_frame(TTSSpeakFrame("Please wait while I analyze the document."))
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
@@ -173,8 +205,13 @@ async def run_bot(transport: BaseTransport):
 
         context.add_message({
             "role": "user",
-            "content": f"[SYSTEM: User's current inbox]\n{inbox_summary}"
+            "content": f"[User's current inbox]\n{inbox_summary}"
         })
+        context.add_message({
+            "role": "user", 
+            "content": "Tell the user:  Hello, how can I assist with your emails today?\nDo NOT provide further explanation."
+        })
+
         await task.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_client_disconnected")

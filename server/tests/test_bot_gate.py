@@ -37,9 +37,28 @@ async def test_gate_passes_audio_when_open(gate):
     assert frame in gate._output_frames
 
 
-async def test_gate_closes_on_stop_message(gate):
+async def test_gate_stays_open_on_stop_before_turn_stopped(gate):
     open_msg = RTVIClientMessageFrame(msg_id="test", type="push_to_talk", data={"state": "start"})
     await gate.process_frame(open_msg, None)
+    close_msg = RTVIClientMessageFrame(msg_id="test", type="push_to_talk", data={"state": "stop"})
+    await gate.process_frame(close_msg, None)
+    assert gate._gate_opened is True
+
+
+async def test_gate_closes_when_turn_stops_after_button_release(gate):
+    open_msg = RTVIClientMessageFrame(msg_id="test", type="push_to_talk", data={"state": "start"})
+    await gate.process_frame(open_msg, None)
+    close_msg = RTVIClientMessageFrame(msg_id="test", type="push_to_talk", data={"state": "stop"})
+    await gate.process_frame(close_msg, None)
+    gate.notify_turn_stopped()
+    assert gate._gate_opened is False
+
+
+async def test_gate_closes_when_button_released_after_turn_stopped(gate):
+    open_msg = RTVIClientMessageFrame(msg_id="test", type="push_to_talk", data={"state": "start"})
+    await gate.process_frame(open_msg, None)
+    gate.notify_turn_stopped()
+    assert gate._gate_opened is True  # still open — button not yet released
     close_msg = RTVIClientMessageFrame(msg_id="test", type="push_to_talk", data={"state": "stop"})
     await gate.process_frame(close_msg, None)
     assert gate._gate_opened is False

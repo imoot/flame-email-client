@@ -12,7 +12,6 @@ from pydantic import BaseModel
 from pipecat.transports.daily.utils import DailyRESTHelper, DailyRoomParams, DailyRoomProperties
 
 from .nylas_client import client as nylas, GRANT_ID
-from .attachment_agent import run_attachment_agent
 
 load_dotenv(override=True)
 
@@ -89,7 +88,6 @@ async def list_messages(
     in_folder: Optional[str] = "inbox",
     unread: Optional[bool] = None,
     starred: Optional[bool] = None,
-    filename: Optional[str] = None,
     any_email: Optional[str] = None,
     limit: int = Query(default=10, le=50),
 ):
@@ -189,17 +187,3 @@ async def send_message(payload: SendMessageRequest):
     }
 
 
-class AttachmentQueryRequest(BaseModel):
-    attachment_id: str
-    message_id: str
-    query: str
-
-
-@app.post("/attachments/query")
-async def query_attachment(payload: AttachmentQueryRequest):
-    answer = await run_attachment_agent(
-        attachment_id=payload.attachment_id,
-        message_id=payload.message_id,
-        query=payload.query,
-    )
-    return {"answer": answer}

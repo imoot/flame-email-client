@@ -8,8 +8,9 @@ A voice-controlled email client. All interaction is driven by voice — hold the
 
 - [Docker](https://docs.docker.com/get-docker/) with the Compose plugin (Docker Desktop includes this)
 - A [Nylas](https://developer.nylas.com/) account with a connected email grant
-- An [OpenAI](https://platform.openai.com/) API key (GPT-4o)
-- A [Deepgram](https://deepgram.com/) API key (speech-to-text and text-to-speech)
+- An [OpenAI](https://platform.openai.com/) API key
+- A [Deepgram](https://deepgram.com/) API key (speech-to-text)
+- A [Cartesia](https://cartesia.ai/) API key (text-to-speech)
 - A [Daily](https://www.daily.co/) API key (WebRTC rooms)
 
 ---
@@ -35,8 +36,10 @@ Fill in `.env` at the project root:
 NYLAS_API_KEY=your_nylas_api_key
 NYLAS_GRANT_ID=your_nylas_grant_id
 OPENAI_API_KEY=your_openai_api_key
+LLM_MODEL_NAME=your-model-type
 DEEPGRAM_API_KEY=your_deepgram_api_key
 DAILY_API_KEY=your_daily_api_key
+CARTESIA_API_KEY=your_cartesia_api_key
 ```
 
 **Getting your Nylas credentials:**
@@ -102,4 +105,4 @@ Browser (Next.js)  ←── WebRTC (Daily) ───→  FastAPI Server (main.p
 
 - The **frontend** renders the current view (inbox list, message, or composition) and streams audio via WebRTC.
 - The **server** runs both the Pipecat voice pipeline and the email API in a single process. When the frontend connects, the server creates a Daily WebRTC room and spins up a bot session as an asyncio background task.
-- The **bot** pipeline runs Deepgram STT → GPT-4o LLM with tools → Deepgram TTS, and communicates UI changes to the browser via RTVI messages over the WebRTC data channel. Tool logic lives in `server/bot_tools.py`; the pipeline wiring and event handlers live in `server/bot.py`.
+- The **bot** pipeline runs Deepgram STT → OpenAI LLM with tools → Cartesia TTS, and communicates UI changes to the browser via RTVI messages over the WebRTC data channel. Tool logic lives in `server/bot_tools.py`; the pipeline wiring and event handlers live in `server/bot.py`.
