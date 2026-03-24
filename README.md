@@ -7,7 +7,7 @@ A voice-controlled email client. All interaction is driven by voice — hold the
 ## Prerequisites
 
 - [Docker](https://docs.docker.com/get-docker/) with the Compose plugin (Docker Desktop includes this)
-- A [Nylas](https://developer.nylas.com/) account with a connected email grant
+- A [Nylas](https://developer.nylas.com/) account with an application configured for hosted OAuth
 - An [OpenAI](https://platform.openai.com/) API key
 - A [Deepgram](https://deepgram.com/) API key (speech-to-text)
 - A [Cartesia](https://cartesia.ai/) API key (text-to-speech)
@@ -34,7 +34,8 @@ Fill in `.env` at the project root:
 
 ```
 NYLAS_API_KEY=your_nylas_api_key
-NYLAS_GRANT_ID=your_nylas_grant_id
+NYLAS_CLIENT_ID=your_nylas_client_id
+NYLAS_REDIRECT_URI=http://localhost:3000/api/auth/callback
 OPENAI_API_KEY=your_openai_api_key
 LLM_MODEL_NAME=your-model-type
 DEEPGRAM_API_KEY=your_deepgram_api_key
@@ -44,9 +45,10 @@ CARTESIA_API_KEY=your_cartesia_api_key
 
 **Getting your Nylas credentials:**
 1. Sign in at [app.nylas.com](https://app.nylas.com)
-2. Create an application and connect a Google or Microsoft email account
+2. Create an application
 3. Copy the API key from **Settings → API Keys**
-4. Copy the Grant ID from **Grants** (the connected account ID)
+4. Copy the client ID from **Settings → App Details**
+5. Add `http://localhost:3000/api/auth/callback` as an allowed redirect URI in your Nylas application settings
 
 ---
 
@@ -56,7 +58,9 @@ CARTESIA_API_KEY=your_cartesia_api_key
 docker compose up --build
 ```
 
-This builds and starts both the backend (port 8000) and the Next.js frontend (port 3000). Open [http://localhost:3000](http://localhost:3000) in your browser. Your inbox loads immediately on the page. Click **Connect** to start the voice session — the bot will greet you and you can begin issuing voice commands.
+This builds and starts both the backend (port 8000) and the Next.js frontend (port 3000). Open [http://localhost:3000](http://localhost:3000) in your browser.
+
+Click **Connect Email Account** to authenticate with your email provider via Nylas. A popup window will open for you to sign in — after authorizing, the popup closes and the voice session starts automatically. Your inbox will load and the bot will greet you. On subsequent visits, if you are already authenticated, the session starts automatically without requiring another sign-in.
 
 On subsequent runs you can omit `--build` unless dependencies have changed:
 
@@ -78,8 +82,10 @@ docker compose down
 
 | What you say | What happens |
 |---|---|
-| "Show me my inbox" | Lists your inbox |
+| "Show me my inbox" | Lists your inbox (page 1) |
 | "Show emails from sarah@example.com" | Filters by sender |
+| "Next page" | Shows the next 10 messages |
+| "Previous page" | Goes back to the previous page |
 | "Open the email about the project proposal" | Opens that message |
 | "Write an email to john@example.com about the meeting" | Opens composition view |
 | "Set the body to: sounds good, see you then" | Dictates the body |

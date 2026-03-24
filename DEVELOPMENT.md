@@ -60,7 +60,7 @@ flame/
 
 ### Startup sequence
 
-1. The Next.js app mounts and fetches `GET /messages?in_folder=inbox&limit=10` directly from the backend to populate the initial inbox list view.
+1. The Next.js app mounts and fetches `GET /messages?in_folder=inbox&limit=10` directly from the backend to populate the initial inbox list view. The response includes `next_cursor`; if non-null, the UI sets `has_more=true` so the pagination footer appears.
 2. When the user clicks **Connect**, the frontend `POST`s to `/api/connect`.
 3. The Next.js route handler (`client/src/app/api/connect/route.ts`) forwards the request to `BOT_START_URL` — the FastAPI server's `POST /start` endpoint.
 4. `POST /start` creates a Daily WebRTC room via `DailyRESTHelper`, mints a user token and a bot token, fires `run_bot_session(room_url, bot_token)` as an asyncio background task, and returns `{room_url, token: user_token}` to the frontend.
@@ -114,9 +114,13 @@ Tools are defined in `server/bot_tools.py` as `DirectFunction`s and registered i
 
 Tools that require user confirmation (`send_message`, `delete_message`) use an `asyncio.Event` to suspend execution until the browser sends back a `confirm_result` message. The confirmation state dicts (`_pending_confirmations`, `_confirmation_results`) live in `bot_tools.py` and are imported by `bot.py`'s RTVI message handler.
 
+The three list-view tools are methods on `ListViewController`, a per-session class instantiated in `run_bot()`. It maintains a `_cursor_stack` (list of Nylas `next_cursor` values indexed by page number) and `_current_page` so the LLM can navigate forward and backward through paginated results without re-specifying search filters. `ToolsSchema` and `_TOOL_FUNCTIONS` are therefore also constructed inside `run_bot()` using the bound methods of the session's instance.
+
 | Tool | What it does | Result passed to callback |
 |---|---|---|
-| `show_list_view` | Fetches `GET /messages`, sends a `navigate` frame | `"success"` |
+| `show_list_view` | Resets pagination; fetches page 1 from `GET /messages`; sends a `navigate` frame with `page=1` and `has_more` | `{messages, page, has_more}` |
+| `show_next_page` | Fetches next page using stored cursor; sends `navigate` frame | `{messages, page, has_more}` |
+| `show_previous_page` | Fetches previous page using stored cursor history; sends `navigate` frame | `{messages, page, has_more}` |
 | `show_message_view` | Fetches `GET /messages/{id}`, sends a `navigate` frame | `"success"` |
 | `show_composition_view` | Sends a `navigate` frame with an empty or pre-filled draft | `"success"` |
 | `update_composition` | Sends an `update_draft` frame to update one field | `"success"` |
@@ -133,6 +137,8 @@ Routes on `content_type`:
 ### Email API (`server/main.py` + `server/nylas_client.py`)
 
 A thin FastAPI wrapper over the Nylas v3 Python SDK. All calls use `identifier=GRANT_ID`. The `from_` attribute on Nylas message objects maps to the `from` key in API responses.
+
+`GET /messages` accepts an optional `page_token` query parameter (the Nylas cursor returned as `next_cursor` in a previous response). The response shape is `{messages: [...], next_cursor: str | null}` — `next_cursor` is `null` when no further pages exist. The bot's `ListViewController` passes this cursor forward/backward transparently; the frontend only receives a `page` number and `has_more` boolean via the RTVI `navigate` frame.
 
 ---
 
@@ -211,7 +217,7 @@ uv run pytest tests/ -v
 
 - `test_routes.py` — all FastAPI endpoints via `httpx.AsyncClient` with a mocked Nylas client. Covers happy paths and the 404 error case.
 - `test_bot_gate.py` — verifies `PushToTalkGate` suppresses audio when closed, opens on a `push_to_talk` start message, passes audio when open, and closes on stop.
-- `test_bot_tools.py` — verifies `show_list_view` calls the backend, pushes a `navigate` frame, and calls `result_callback("success")`; `send_message` suspends until confirmation and calls `result_callback("Message sent.")`; `delete_message` calls `result_callback("Deletion cancelled.")` on denial; `ask_attachment_agent` calls `result_callback` with the answer text.
+- `test_bot_tools.py` — verifies `ListViewController.show_list_view` calls the backend, pushes a `navigate` frame with `page` and `has_more`, and calls `result_callback` with the page data; `send_message` and `delete_message` are tested for both confirmed and cancelled paths; `ask_attachment_agent` calls `result_callback` with the answer text.
 - `test_attachment_agent.py` — RAG document pipeline, multimodal image path, and the image/document routing branch.
 - `test_nylas_client.py` — verifies the module exports the expected names.
 

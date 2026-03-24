@@ -1,6 +1,7 @@
 import asyncio
 import os
 import uuid
+from contextvars import ContextVar
 
 import httpx
 from loguru import logger
@@ -10,69 +11,141 @@ from server.attachment_agent import run_attachment_agent
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
 
+_grant_id: ContextVar[str] = ContextVar("grant_id", default="")
+
+
+def set_grant_id(grant_id: str) -> None:
+    _grant_id.set(grant_id)
+
+
 # Pending confirmation events keyed by confirm_id
 _pending_confirmations: dict[str, asyncio.Event] = {}
 _confirmation_results: dict[str, bool] = {}
 
 
-async def show_list_view(
-    params: FunctionCallParams,
-    query_label: str,
-    subject: str | None = None,
-    from_address: str | None = None,
-    to_address: str | None = None,
-    in_folder: str | None = None,
-    unread: bool | None = None,
-    starred: bool | None = None,
-    limit: int = 10,
-) -> None:
-    """Display a list of emails matching the given search criteria. Call this when the user asks to see emails, search, or browse their inbox.
+class ListViewController:
+    """Manages list view pagination using Nylas cursor-based pagination."""
 
-    Args:
-        query_label: Human-readable label for the header, e.g. 'Inbox' or 'From: john@google.com'
-        subject: Filter by subject text
-        from_address: Filter by sender address
-        to_address: Filter by recipient address
-        in_folder: Folder name, e.g. 'inbox', 'sent', 'trash'
-        unread: Filter to unread messages only
-        starred: Filter to starred messages only
-        limit: Maximum number of messages to return
-    """
-    query_params: dict = {"limit": limit}
-    if subject:
-        query_params["subject"] = subject
-    if from_address:
-        query_params["from_address"] = from_address
-    if to_address:
-        query_params["to_address"] = to_address
-    if in_folder:
-        query_params["in_folder"] = in_folder
-    if unread is not None:
-        query_params["unread"] = unread
-    if starred is not None:
-        query_params["starred"] = starred
+    def __init__(self):
+        self._query_params: dict = {}
+        self._query_label: str = ""
+        # cursor_stack[i] is the page_token needed to fetch page i+1
+        # cursor_stack[0] = None means page 1 needs no token
+        self._cursor_stack: list[str | None] = [None]
+        self._current_page: int = 1
 
-    try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(f"{BACKEND_URL}/messages", params=query_params)
-            resp.raise_for_status()
-            data = resp.json()
-    except Exception as e:
-        logger.error(f"show_list_view backend error: {e}")
-        data = {"messages": [], "total": 0}
+    async def show_list_view(
+        self,
+        params: FunctionCallParams,
+        query_label: str,
+        subject: str | None = None,
+        from_address: str | None = None,
+        to_address: str | None = None,
+        in_folder: str | None = None,
+        unread: bool | None = None,
+        starred: bool | None = None,
+    ) -> None:
+        """Display a list of emails matching the given search criteria. Call this when the user asks to see emails, search, or browse their inbox.
 
-    await params.llm.queue_frame(RTVIServerMessageFrame(
-        data={
-            "type": "navigate",
-            "data": {
-                "view": "list",
-                "query_label": query_label,
-                "messages": data.get("messages", []),
-                "total": data.get("total", 0),
+        Args:
+            query_label: Human-readable label for the header, e.g. 'Inbox' or 'From: john@google.com'
+            subject: Filter by subject text
+            from_address: Filter by sender address
+            to_address: Filter by recipient address
+            in_folder: Folder name, e.g. 'inbox', 'sent', 'trash'
+            unread: Filter to unread messages only
+            starred: Filter to starred messages only
+        """
+        self._query_label = query_label
+        self._query_params = {}
+        if subject:
+            self._query_params["subject"] = subject
+        if from_address:
+            self._query_params["from_address"] = from_address
+        if to_address:
+            self._query_params["to_address"] = to_address
+        if in_folder:
+            self._query_params["in_folder"] = in_folder
+        if unread is not None:
+            self._query_params["unread"] = unread
+        if starred is not None:
+            self._query_params["starred"] = starred
+        self._cursor_stack = [None]
+        self._current_page = 1
+        await self._fetch_and_navigate(params.llm.queue_frame, page_token=None, page=1, result_callback=params.result_callback)
+
+    async def show_next_page(self, params: FunctionCallParams) -> None:
+        """Show the next page of emails in the current list view. Call when the user asks for the next page, more emails, or says 'next'."""
+        if self._current_page >= len(self._cursor_stack):
+            await params.result_callback({"result": "No more pages available."})
+            return
+        next_cursor = self._cursor_stack[self._current_page]
+        if next_cursor is None:
+            await params.result_callback({"result": "Already on the last page."})
+            return
+        self._current_page += 1
+        await self._fetch_and_navigate(params.llm.queue_frame, page_token=next_cursor, page=self._current_page, result_callback=params.result_callback)
+
+    async def show_previous_page(self, params: FunctionCallParams) -> None:
+        """Show the previous page of emails in the current list view. Call when the user asks to go back or see the previous page."""
+        if self._current_page <= 1:
+            await params.result_callback({"result": "Already on the first page."})
+            return
+        self._current_page -= 1
+        page_token = self._cursor_stack[self._current_page - 1]
+        await self._fetch_and_navigate(params.llm.queue_frame, page_token=page_token, page=self._current_page, result_callback=params.result_callback)
+
+    async def _fetch_page(self, page_token: str | None) -> dict:
+        qp: dict = {"limit": 10, **self._query_params}
+        if page_token:
+            qp["page_token"] = page_token
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(f"{BACKEND_URL}/messages", params=qp, headers={"X-Grant-ID": _grant_id.get()})
+                resp.raise_for_status()
+                return resp.json()
+        except Exception as e:
+            logger.error(f"list view backend error: {e}")
+            return {"messages": [], "next_cursor": None}
+
+    async def _fetch_and_navigate(self, queue_frame_fn, page_token: str | None, page: int, result_callback=None) -> dict:
+        data = await self._fetch_page(page_token)
+        next_cursor = data.get("next_cursor")
+        has_more = next_cursor is not None
+
+        # Extend or update cursor stack for this page's next-page token
+        if page >= len(self._cursor_stack):
+            self._cursor_stack.append(next_cursor)
+        else:
+            self._cursor_stack[page] = next_cursor
+
+        await queue_frame_fn(RTVIServerMessageFrame(
+            data={
+                "type": "navigate",
+                "data": {
+                    "view": "list",
+                    "query_label": self._query_label,
+                    "messages": data.get("messages", []),
+                    "page": page,
+                    "has_more": has_more,
+                },
             },
-        },
-    ))
-    await params.result_callback(data)
+        ))
+        if result_callback:
+            await result_callback({"messages": data.get("messages", []), "page": page, "has_more": has_more})
+        return data
+
+    async def load_initial_inbox(self, task) -> dict:
+        """Fetch inbox page 1, send navigate frame via pipeline task. Returns data dict for LLM context."""
+        self._query_label = "Inbox"
+        self._query_params = {"in_folder": "inbox"}
+        self._cursor_stack = [None]
+        self._current_page = 1
+        return await self._fetch_and_navigate(
+            lambda frame: task.queue_frames([frame]),
+            page_token=None,
+            page=1,
+        )
 
 
 async def show_message_view(
@@ -86,7 +159,7 @@ async def show_message_view(
     """
     try:
         async with httpx.AsyncClient() as client:
-            resp = await client.get(f"{BACKEND_URL}/messages/{message_id}")
+            resp = await client.get(f"{BACKEND_URL}/messages/{message_id}", headers={"X-Grant-ID": _grant_id.get()})
             resp.raise_for_status()
             message = resp.json()
     except Exception as e:
@@ -187,7 +260,7 @@ async def send_message(
         }
         try:
             async with httpx.AsyncClient() as client:
-                resp = await client.post(f"{BACKEND_URL}/messages", json=payload)
+                resp = await client.post(f"{BACKEND_URL}/messages", json=payload, headers={"X-Grant-ID": _grant_id.get()})
                 resp.raise_for_status()
         except Exception as e:
             logger.error(f"send_message backend error: {e}")
@@ -221,7 +294,7 @@ async def delete_message(
     if confirmed:
         try:
             async with httpx.AsyncClient() as client:
-                resp = await client.delete(f"{BACKEND_URL}/messages/{message_id}")
+                resp = await client.delete(f"{BACKEND_URL}/messages/{message_id}", headers={"X-Grant-ID": _grant_id.get()})
                 resp.raise_for_status()
         except Exception as e:
             logger.error(f"delete_message backend error: {e}")
@@ -246,7 +319,7 @@ async def ask_attachment_agent(
     try:
         loop = asyncio.get_running_loop()
         answer = await loop.run_in_executor(
-            None, run_attachment_agent, attachment_id, message_id, query
+            None, run_attachment_agent, attachment_id, message_id, query, _grant_id.get()
         )
     except Exception as e:
         logger.error(f"ask_attachment_agent error: {e}")

@@ -13,10 +13,12 @@ import { MessageView } from './MessageView';
 import { CompositionView } from './CompositionView';
 import { ConfirmDialog } from './ConfirmDialog';
 
+type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
+
 type CurrentView = 'list' | 'message' | 'composition';
 
 interface ViewData {
-  list?: { query_label: string; messages: Message[]; total: number; offset: number };
+  list?: { query_label: string; messages: Message[]; page: number; has_more: boolean };
   message?: Message;
   composition?: Draft;
 }
@@ -90,11 +92,14 @@ export default function App({ onConnect, onDisconnect }: AppProps) {
   const client = usePipecatClient();
   const [currentView, setCurrentView] = useState<CurrentView>('list');
   const [viewData, setViewData] = useState<ViewData>({
-    list: { query_label: 'Inbox', messages: [], total: 0, offset: 0 },
+    list: { query_label: 'Inbox', messages: [], page: 1, has_more: false },
   });
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('loading');
+  const autoConnectAttemptedRef = useRef(false);
 
   const isReady = client?.state === 'ready';
+  const isDisconnected = !client || client.state === 'disconnected' || client.state === 'error';
 
   // Register server message handler
   useEffect(() => {
@@ -106,7 +111,15 @@ export default function App({ onConnect, onDisconnect }: AppProps) {
         const view = data.view as CurrentView;
         setCurrentView(view);
         if (view === 'list') {
-          setViewData((prev) => ({ ...prev, list: data }));
+          setViewData((prev) => ({
+            ...prev,
+            list: {
+              query_label: data.query_label,
+              messages: data.messages,
+              page: data.page,
+              has_more: data.has_more,
+            },
+          }));
         } else if (view === 'message') {
           setViewData((prev) => ({ ...prev, message: data.message }));
         } else if (view === 'composition') {
@@ -133,27 +146,37 @@ export default function App({ onConnect, onDisconnect }: AppProps) {
     };
   }, [client]);
 
-  // Fetch initial inbox on mount
+  // Check auth status on mount; auto-connect if already authenticated
   useEffect(() => {
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || '';
-    fetch(`${apiUrl}/messages?in_folder=inbox&limit=10`)
+    fetch('/api/auth/status')
       .then((r) => r.json())
       .then((data) => {
-        setViewData((prev) => ({
-          ...prev,
-          list: {
-            query_label: 'Inbox',
-            messages: data.messages ?? [],
-            total: data.total ?? 0,
-            offset: 0,
-          },
-        }));
+        setAuthStatus(data.authenticated ? 'authenticated' : 'unauthenticated');
       })
-      .catch((err) => console.error('Failed to load initial inbox:', err));
+      .catch(() => setAuthStatus('unauthenticated'));
   }, []);
 
-  const listData = viewData.list || { query_label: 'Inbox', messages: [], total: 0, offset: 0 };
-  const page = Math.floor(listData.offset / 10);
+  // Auto-connect when authenticated and client is ready to connect
+  useEffect(() => {
+    if (authStatus === 'authenticated' && isDisconnected && !autoConnectAttemptedRef.current && client) {
+      autoConnectAttemptedRef.current = true;
+      client.connect().catch((err: unknown) => console.error('Auto-connect failed:', err));
+    }
+  }, [authStatus, isDisconnected, client]);
+
+  // Listen for postMessage from OAuth popup
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'nylas_auth_complete') {
+        setAuthStatus('authenticated');
+        autoConnectAttemptedRef.current = false;
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, []);
+
+  const listData = viewData.list || { query_label: 'Inbox', messages: [], page: 1, has_more: false };
 
   return (
     <div className="flex flex-col h-screen bg-white">
@@ -163,8 +186,8 @@ export default function App({ onConnect, onDisconnect }: AppProps) {
           <ListView
             query={listData.query_label}
             messages={listData.messages}
-            total={listData.total}
-            page={page}
+            page={listData.page}
+            has_more={listData.has_more}
           />
         )}
         {currentView === 'message' && viewData.message && (
@@ -180,7 +203,19 @@ export default function App({ onConnect, onDisconnect }: AppProps) {
 
       {/* Footer */}
       <div className="border-t border-gray-200 bg-white px-4 py-3 flex flex-col items-center gap-2">
-        <ConnectButton onConnect={onConnect} onDisconnect={onDisconnect} />
+        {authStatus === 'unauthenticated' ? (
+          <Button
+            variant="primary"
+            size="lg"
+            onClick={() => {
+              window.open('/api/auth/authorize', 'nylas-auth', 'width=600,height=700,popup=yes');
+            }}
+          >
+            Connect Email Account
+          </Button>
+        ) : (
+          <ConnectButton onConnect={onConnect} onDisconnect={onDisconnect} />
+        )}
         <PushToTalkButton />
       </div>
 

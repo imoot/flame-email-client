@@ -5,19 +5,16 @@ import { Message } from '../../types';
 interface ListViewProps {
   query: string;
   messages: Message[];
-  total: number;
   page: number;
+  has_more: boolean;
 }
 
-export function ListView({ query, messages, total, page }: ListViewProps) {
-  const pageSize = 10;
-  const totalPages = Math.ceil(total / pageSize);
-
+export function ListView({ query, messages, page, has_more }: ListViewProps) {
   return (
     <div className="flex flex-col h-full">
       <div className="px-4 py-3 border-b border-gray-200 bg-white sticky top-0">
         <h1 className="text-xl font-semibold text-gray-900">{query}</h1>
-        <p className="text-sm text-gray-500">{total} message{total !== 1 ? 's' : ''}</p>
+        <p className="text-sm text-gray-500">Page {page}</p>
       </div>
       <div className="flex-1 overflow-y-auto divide-y divide-gray-100">
         {messages.length === 0 ? (
@@ -52,20 +49,20 @@ export function ListView({ query, messages, total, page }: ListViewProps) {
           ))
         )}
       </div>
-      {totalPages > 1 && (
+      {(page > 1 || has_more) && (
         <div className="flex items-center justify-between px-4 py-3 border-t border-gray-200 bg-white">
           <button
             className="text-sm text-blue-600 disabled:opacity-40"
-            disabled={page === 0}
+            disabled={page <= 1}
           >
             Previous
           </button>
           <span className="text-sm text-gray-500">
-            Page {page + 1} of {totalPages}
+            Page {page}
           </span>
           <button
             className="text-sm text-blue-600 disabled:opacity-40"
-            disabled={page >= totalPages - 1}
+            disabled={!has_more}
           >
             Next
           </button>

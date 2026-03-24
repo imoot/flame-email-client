@@ -8,6 +8,9 @@ from unittest.mock import MagicMock
 
 import server.main as main_module
 
+TEST_GRANT_ID = "test-grant-id"
+AUTH_HEADERS = {"X-Grant-ID": TEST_GRANT_ID}
+
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -45,6 +48,7 @@ def _list_response(messages):
     r = MagicMock()
     r.data = messages
     r.count = None  # Nylas v3 does not expose a total count field
+    r.next_cursor = None  # None means no more pages
     return r
 
 
@@ -63,19 +67,23 @@ class TestListMessages:
     async def test_calls_nylas_list_with_grant_id(self, async_client, mock_nylas):
         mock_nylas.messages.list.return_value = _list_response([])
 
-        resp = await async_client.get("/messages")
+        resp = await async_client.get("/messages", headers=AUTH_HEADERS)
 
         assert resp.status_code == 200
         mock_nylas.messages.list.assert_called_once()
         # Grant ID is passed as the first positional argument
         args = mock_nylas.messages.list.call_args[0]
-        assert args[0] == main_module.GRANT_ID
+        assert args[0] == TEST_GRANT_ID
+
+    async def test_returns_401_without_grant_id_header(self, async_client, mock_nylas):
+        resp = await async_client.get("/messages")
+        assert resp.status_code == 401
 
     async def test_default_folder_is_inbox_uppercased(self, async_client, mock_nylas):
         """Nylas requires folder names in uppercase (INBOX, not inbox)."""
         mock_nylas.messages.list.return_value = _list_response([])
 
-        await async_client.get("/messages")
+        await async_client.get("/messages", headers=AUTH_HEADERS)
 
         qp = mock_nylas.messages.list.call_args[1]["query_params"]
         assert qp.get("in") == "INBOX"
@@ -83,7 +91,7 @@ class TestListMessages:
     async def test_custom_folder_name_is_uppercased(self, async_client, mock_nylas):
         mock_nylas.messages.list.return_value = _list_response([])
 
-        await async_client.get("/messages", params={"in_folder": "sent"})
+        await async_client.get("/messages", params={"in_folder": "sent"}, headers=AUTH_HEADERS)
 
         qp = mock_nylas.messages.list.call_args[1]["query_params"]
         assert qp["in"] == "SENT"
@@ -91,7 +99,7 @@ class TestListMessages:
     async def test_subject_filter_forwarded(self, async_client, mock_nylas):
         mock_nylas.messages.list.return_value = _list_response([])
 
-        await async_client.get("/messages", params={"subject": "Invoice"})
+        await async_client.get("/messages", params={"subject": "Invoice"}, headers=AUTH_HEADERS)
 
         qp = mock_nylas.messages.list.call_args[1]["query_params"]
         assert qp["subject"] == "Invoice"
@@ -100,7 +108,7 @@ class TestListMessages:
         """The Nylas param is 'from', not 'from_address'."""
         mock_nylas.messages.list.return_value = _list_response([])
 
-        await async_client.get("/messages", params={"from_address": "sender@example.com"})
+        await async_client.get("/messages", params={"from_address": "sender@example.com"}, headers=AUTH_HEADERS)
 
         qp = mock_nylas.messages.list.call_args[1]["query_params"]
         assert qp["from"] == "sender@example.com"
@@ -109,7 +117,7 @@ class TestListMessages:
     async def test_unread_filter_forwarded(self, async_client, mock_nylas):
         mock_nylas.messages.list.return_value = _list_response([])
 
-        await async_client.get("/messages", params={"unread": "true"})
+        await async_client.get("/messages", params={"unread": "true"}, headers=AUTH_HEADERS)
 
         qp = mock_nylas.messages.list.call_args[1]["query_params"]
         assert qp["unread"] is True
@@ -118,7 +126,7 @@ class TestListMessages:
         """Nylas ListMessagesQueryParams requires any_email: List[str], not str."""
         mock_nylas.messages.list.return_value = _list_response([])
 
-        await async_client.get("/messages", params={"any_email": "alice@example.com"})
+        await async_client.get("/messages", params={"any_email": "alice@example.com"}, headers=AUTH_HEADERS)
 
         qp = mock_nylas.messages.list.call_args[1]["query_params"]
         assert isinstance(qp["any_email"], list), (
@@ -134,7 +142,7 @@ class TestListMessages:
         """
         mock_nylas.messages.list.return_value = _list_response([])
 
-        await async_client.get("/messages", params={"filename": "report.pdf"})
+        await async_client.get("/messages", params={"filename": "report.pdf"}, headers=AUTH_HEADERS)
 
         qp = mock_nylas.messages.list.call_args[1]["query_params"]
         assert "filename" not in qp, (
@@ -145,10 +153,11 @@ class TestListMessages:
         msg = _make_nylas_message()
         mock_nylas.messages.list.return_value = _list_response([msg])
 
-        resp = await async_client.get("/messages")
+        resp = await async_client.get("/messages", headers=AUTH_HEADERS)
         data = resp.json()
 
         assert "messages" in data
+        assert "next_cursor" in data
         assert len(data["messages"]) == 1
         m = data["messages"][0]
         assert m["id"] == "msg1"
@@ -169,7 +178,7 @@ class TestListMessages:
         msg.attachments = []
         mock_nylas.messages.list.return_value = _list_response([msg])
 
-        resp = await async_client.get("/messages")
+        resp = await async_client.get("/messages", headers=AUTH_HEADERS)
 
         assert resp.status_code == 200
         m = resp.json()["messages"][0]
@@ -185,28 +194,32 @@ class TestGetMessage:
         msg = _make_nylas_message()
         mock_nylas.messages.find.return_value = _find_response(msg)
 
-        resp = await async_client.get("/messages/msg1")
+        resp = await async_client.get("/messages/msg1", headers=AUTH_HEADERS)
 
         assert resp.status_code == 200
         mock_nylas.messages.find.assert_called_once()
         args = mock_nylas.messages.find.call_args[0]
-        assert args[0] == main_module.GRANT_ID
+        assert args[0] == TEST_GRANT_ID
         assert args[1] == "msg1"
 
     async def test_response_includes_all_fields(self, async_client, mock_nylas):
         msg = _make_nylas_message()
         mock_nylas.messages.find.return_value = _find_response(msg)
 
-        resp = await async_client.get("/messages/msg1")
+        resp = await async_client.get("/messages/msg1", headers=AUTH_HEADERS)
         data = resp.json()
 
         for field in ("id", "subject", "from", "to", "cc", "bcc", "date", "body", "attachments"):
             assert field in data, f"Expected field '{field}' in response"
 
+    async def test_returns_401_without_grant_id_header(self, async_client, mock_nylas):
+        resp = await async_client.get("/messages/msg1")
+        assert resp.status_code == 401
+
     async def test_returns_404_on_nylas_error(self, async_client, mock_nylas):
         mock_nylas.messages.find.side_effect = Exception("not found")
 
-        resp = await async_client.get("/messages/bad_id")
+        resp = await async_client.get("/messages/bad_id", headers=AUTH_HEADERS)
 
         assert resp.status_code == 404
 
@@ -217,18 +230,22 @@ class TestGetMessage:
 
 class TestDeleteMessage:
     async def test_calls_nylas_destroy_with_correct_positional_args(self, async_client, mock_nylas):
-        resp = await async_client.delete("/messages/msg1")
+        resp = await async_client.delete("/messages/msg1", headers=AUTH_HEADERS)
 
         assert resp.status_code == 204
         mock_nylas.messages.destroy.assert_called_once()
         args = mock_nylas.messages.destroy.call_args[0]
-        assert args[0] == main_module.GRANT_ID
+        assert args[0] == TEST_GRANT_ID
         assert args[1] == "msg1"
+
+    async def test_returns_401_without_grant_id_header(self, async_client, mock_nylas):
+        resp = await async_client.delete("/messages/msg1")
+        assert resp.status_code == 401
 
     async def test_returns_404_on_nylas_error(self, async_client, mock_nylas):
         mock_nylas.messages.destroy.side_effect = Exception("not found")
 
-        resp = await async_client.delete("/messages/bad_id")
+        resp = await async_client.delete("/messages/bad_id", headers=AUTH_HEADERS)
 
         assert resp.status_code == 404
 
@@ -253,12 +270,20 @@ class TestSendMessage:
             "to": [{"name": "Bob", "email": "bob@example.com"}],
             "subject": "Hello",
             "body": "Hi there",
-        })
+        }, headers=AUTH_HEADERS)
 
         assert resp.status_code == 201
         mock_nylas.messages.send.assert_called_once()
         args = mock_nylas.messages.send.call_args[0]
-        assert args[0] == main_module.GRANT_ID
+        assert args[0] == TEST_GRANT_ID
+
+    async def test_returns_401_without_grant_id_header(self, async_client, mock_nylas):
+        resp = await async_client.post("/messages", json={
+            "to": [{"name": "Bob", "email": "bob@example.com"}],
+            "subject": "Hello",
+            "body": "Hi there",
+        })
+        assert resp.status_code == 401
 
     async def test_to_field_is_list_of_email_name_dicts(self, async_client, mock_nylas):
         """Nylas send requires to/cc/bcc as List[{"name": str, "email": str}]."""
@@ -270,7 +295,7 @@ class TestSendMessage:
             "bcc": [],
             "subject": "Subject",
             "body": "Body",
-        })
+        }, headers=AUTH_HEADERS)
 
         assert resp.status_code == 201
         rb = mock_nylas.messages.send.call_args[1]["request_body"]
@@ -286,7 +311,7 @@ class TestSendMessage:
             "to": [{"name": "Bob", "email": "bob@example.com"}],
             "subject": "My Subject",
             "body": "<p>My Body</p>",
-        })
+        }, headers=AUTH_HEADERS)
 
         rb = mock_nylas.messages.send.call_args[1]["request_body"]
         assert rb["subject"] == "My Subject"
@@ -300,7 +325,7 @@ class TestSendMessage:
             "to": [{"name": "Bob", "email": "bob@example.com"}],
             "subject": "Hello",
             "body": "Hi",
-        })
+        }, headers=AUTH_HEADERS)
 
         assert resp.status_code == 500
         assert resp.json().get("detail") == "Nylas send failed"

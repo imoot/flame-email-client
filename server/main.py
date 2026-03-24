@@ -6,12 +6,12 @@ from typing import Optional
 
 import aiohttp
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Response
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pipecat.transports.daily.utils import DailyRESTHelper, DailyRoomParams, DailyRoomProperties
 
-from .nylas_client import client as nylas, GRANT_ID
+from .nylas_client import client as nylas
 
 load_dotenv(override=True)
 
@@ -41,9 +41,16 @@ app.add_middleware(
 )
 
 
+class StartRequest(BaseModel):
+    grant_id: str
+
+
 @app.post("/start")
-async def start_bot(background_tasks: BackgroundTasks):
+async def start_bot(body: StartRequest, background_tasks: BackgroundTasks):
     from .bot import run_bot_session
+
+    if not body.grant_id:
+        raise HTTPException(status_code=401, detail="grant_id is required")
 
     room = await daily_helpers["rest"].create_room(
         DailyRoomParams(properties=DailyRoomProperties())
@@ -51,9 +58,43 @@ async def start_bot(background_tasks: BackgroundTasks):
     bot_token = await daily_helpers["rest"].get_token(room.url, MAX_SESSION_TIME)
     user_token = await daily_helpers["rest"].get_token(room.url, MAX_SESSION_TIME)
 
-    background_tasks.add_task(run_bot_session, room.url, bot_token)
+    background_tasks.add_task(run_bot_session, room.url, bot_token, body.grant_id)
 
     return {"room_url": room.url, "token": user_token}
+
+
+NYLAS_CLIENT_ID = os.getenv("NYLAS_CLIENT_ID", "")
+NYLAS_REDIRECT_URI = os.getenv("NYLAS_REDIRECT_URI", "http://localhost:3000/api/auth/callback")
+
+
+@app.get("/auth/url")
+async def get_auth_url():
+    if not NYLAS_CLIENT_ID:
+        raise HTTPException(status_code=500, detail="NYLAS_CLIENT_ID not configured")
+    try:
+        auth_url = nylas.auth.url_for_oauth2({
+            "client_id": NYLAS_CLIENT_ID,
+            "redirect_uri": NYLAS_REDIRECT_URI,
+        })
+        return {"auth_url": auth_url}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Nylas auth URL error: {e}")
+
+
+@app.get("/auth/exchange")
+async def exchange_code(code: str):
+    if not NYLAS_CLIENT_ID:
+        raise HTTPException(status_code=500, detail="NYLAS_CLIENT_ID not configured")
+    try:
+        exchange = nylas.auth.exchange_code_for_token({
+            "client_id": NYLAS_CLIENT_ID,
+            "client_secret": os.getenv("NYLAS_API_KEY", ""),
+            "redirect_uri": NYLAS_REDIRECT_URI,
+            "code": code,
+        })
+        return {"grant_id": exchange.grant_id}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 def _format_email_address(addr) -> dict:
@@ -90,7 +131,11 @@ async def list_messages(
     starred: Optional[bool] = None,
     any_email: Optional[str] = None,
     limit: int = Query(default=10, le=50),
+    page_token: Optional[str] = None,
+    x_grant_id: Optional[str] = Header(default=None, alias="X-Grant-ID"),
 ):
+    if not x_grant_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
     query_params = {"limit": limit}
     if subject:
         query_params["subject"] = subject
@@ -110,8 +155,10 @@ async def list_messages(
         query_params["starred"] = starred
     if any_email:
         query_params["any_email"] = [any_email]
+    if page_token:
+        query_params["page_token"] = page_token
 
-    result = nylas.messages.list(GRANT_ID, query_params=query_params)
+    result = nylas.messages.list(x_grant_id, query_params=query_params)
     messages = []
     for m in result.data:
         messages.append({
@@ -122,13 +169,18 @@ async def list_messages(
             "attachments": [_format_attachment_full(a) for a in (m.attachments or [])],
         })
 
-    return {"messages": messages, "total": len(messages)}
+    return {"messages": messages, "next_cursor": result.next_cursor}
 
 
 @app.get("/messages/{message_id}")
-async def get_message(message_id: str):
+async def get_message(
+    message_id: str,
+    x_grant_id: Optional[str] = Header(default=None, alias="X-Grant-ID"),
+):
+    if not x_grant_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
     try:
-        result = nylas.messages.find(GRANT_ID, message_id)
+        result = nylas.messages.find(x_grant_id, message_id)
         m = result.data
         return {
             "id": m.id,
@@ -146,9 +198,14 @@ async def get_message(message_id: str):
 
 
 @app.delete("/messages/{message_id}", status_code=204)
-async def delete_message(message_id: str):
+async def delete_message(
+    message_id: str,
+    x_grant_id: Optional[str] = Header(default=None, alias="X-Grant-ID"),
+):
+    if not x_grant_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
     try:
-        nylas.messages.destroy(GRANT_ID, message_id)
+        nylas.messages.destroy(x_grant_id, message_id)
     except Exception as e:
         raise HTTPException(status_code=404, detail=str(e))
     return Response(status_code=204)
@@ -168,7 +225,12 @@ class SendMessageRequest(BaseModel):
 
 
 @app.post("/messages", status_code=201)
-async def send_message(payload: SendMessageRequest):
+async def send_message(
+    payload: SendMessageRequest,
+    x_grant_id: Optional[str] = Header(default=None, alias="X-Grant-ID"),
+):
+    if not x_grant_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
     request_body = {
         "to": [{"name": a.name, "email": a.email} for a in payload.to],
         "cc": [{"name": a.name, "email": a.email} for a in payload.cc],
@@ -177,7 +239,7 @@ async def send_message(payload: SendMessageRequest):
         "body": payload.body,
     }
     try:
-        result = nylas.messages.send(GRANT_ID, request_body=request_body)
+        result = nylas.messages.send(x_grant_id, request_body=request_body)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     m = result.data

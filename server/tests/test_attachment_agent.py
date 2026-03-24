@@ -76,7 +76,7 @@ async def test_branch_routing_image():
                 "server.attachment_agent._answer_document_query", return_value="nope"
             ),
         ):
-            run_attachment_agent("att1", "msg1", "describe this")
+            run_attachment_agent("att1", "msg1", "describe this", "test-grant-id")
         mock_img.assert_called_once()
 
 
@@ -92,5 +92,5 @@ async def test_branch_routing_pdf():
                 "server.attachment_agent._answer_document_query", return_value="ok"
             ) as mock_doc,
         ):
-            run_attachment_agent("att1", "msg1", "summarize")
+            run_attachment_agent("att1", "msg1", "summarize", "test-grant-id")
         mock_doc.assert_called_once()

@@ -1,13 +1,21 @@
 import { NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
 
 export async function POST() {
-  const botStartUrl = process.env.BOT_START_URL || 'http://localhost:7860/start';
+  const botStartUrl = process.env.BOT_START_URL || 'http://localhost:8000/start';
+
+  const cookieStore = await cookies();
+  const grantId = cookieStore.get('nylas_grant_id')?.value;
+
+  if (!grantId) {
+    return NextResponse.json({ error: 'not_authenticated' }, { status: 401 });
+  }
 
   try {
     const response = await fetch(botStartUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ createDailyRoom: true }),
+      body: JSON.stringify({ grant_id: grantId }),
     });
 
     if (!response.ok) {

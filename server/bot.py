@@ -1,7 +1,6 @@
 import json
 import os
 
-import httpx
 from dotenv import load_dotenv
 from loguru import logger
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
@@ -32,17 +31,23 @@ from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.transports.daily.transport import DailyParams
 from pipecat.transports.daily.transport import DailyTransport
-from pipecat.frames.frames import FunctionCallFromLLM                                                                                                   
+from pipecat.frames.frames import FunctionCallFromLLM
+from openai.types.chat import ChatCompletionAssistantMessageParam, ChatCompletionToolMessageParam
+from openai.types.chat.chat_completion_message_function_tool_call_param import (
+    ChatCompletionMessageFunctionToolCallParam,
+    Function as ToolCallFunction,
+)
 
 from pipecat.turns.user_stop.base_user_turn_stop_strategy import BaseUserTurnStopStrategy
 
 
 from server.bot_tools import (
+    ListViewController,
     ask_attachment_agent,
     delete_message,
     send_message,
+    set_grant_id,
     show_composition_view,
-    show_list_view,
     show_message_view,
     update_composition,
     _pending_confirmations,
@@ -59,17 +64,6 @@ Your responses will be converted to speech, so never use markdown, bullet points
 Use the provided tools to navigate the UI, compose and send emails, and answer questions.
 When a user references an email, identify it from context (subject, sender, etc.) before acting."""
 
-_TOOL_FUNCTIONS = [
-    show_list_view,
-    show_message_view,
-    show_composition_view,
-    update_composition,
-    send_message,
-    delete_message,
-    ask_attachment_agent,
-]
-
-tools = ToolsSchema(standard_tools=_TOOL_FUNCTIONS)
 
 
 class PushToTalkGate(FrameProcessor):
@@ -124,19 +118,25 @@ class PushToTalkGate(FrameProcessor):
                     logger.info("Button released - waiting for turn to end before closing gate")
 
 
-async def fetch_inbox_messages() -> dict | None:
-    try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(f"{BACKEND_URL}/messages", params={"in_folder": "inbox", "limit": 10})
-            resp.raise_for_status()
-            return resp.json()
-    except Exception as e:
-        logger.error(f"Failed to fetch inbox: {e}")
-        return None
 
-
-async def run_bot(transport: BaseTransport):
+async def run_bot(transport: BaseTransport, grant_id: str):
     logger.info("Starting Flame bot")
+    set_grant_id(grant_id)
+
+    list_view_controller = ListViewController()
+
+    _TOOL_FUNCTIONS = [
+        list_view_controller.show_list_view,
+        list_view_controller.show_next_page,
+        list_view_controller.show_previous_page,
+        show_message_view,
+        show_composition_view,
+        update_composition,
+        send_message,
+        delete_message,
+        ask_attachment_agent,
+    ]
+    tools = ToolsSchema(standard_tools=_TOOL_FUNCTIONS)
 
     stt = DeepgramSTTService(api_key=os.getenv("DEEPGRAM_API_KEY"))
     tts = CartesiaTTSService(
@@ -196,20 +196,44 @@ async def run_bot(transport: BaseTransport):
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
         logger.info("Client connected")
-        inbox_data = await fetch_inbox_messages()
-        if inbox_data:
-            inbox_payload = {"api": "GET /messages", **inbox_data}
-            inbox_summary = json.dumps(inbox_payload)
-        else:
-            inbox_summary = json.dumps({"api": "GET /messages", "messages": [], "total": 0})
+        inbox_data = await list_view_controller.load_initial_inbox(task)
+        inbox_summary = json.dumps(inbox_data)
 
-        context.add_message({
-            "role": "user",
-            "content": f"[User's current inbox]\n{inbox_summary}"
-        })
+        TOOL_CALL_ID = "call_initial_inbox"
+        context.add_message(
+            ChatCompletionAssistantMessageParam(
+                role="assistant",
+                tool_calls=[
+                    ChatCompletionMessageFunctionToolCallParam(
+                        id=TOOL_CALL_ID,
+                        type="function",
+                        function=ToolCallFunction(
+                            name="show_list_view",
+                            arguments=json.dumps({"query_label": "inbox", "in_folder": "inbox"}),
+                        ),
+                    )
+                ],
+            )
+        )
+        context.add_message(
+            ChatCompletionToolMessageParam(
+                role="tool",
+                content=inbox_summary,
+                tool_call_id=TOOL_CALL_ID,
+            )
+        )
+        introduction = """Provide a short introduction to the user describing your ablitiy to help them:
+        (1) navigate email folders
+        (2) read messages
+        (3) compose and send emails
+        (4) delete emails
+        (5) analyze attachments
+
+        Do NOT summarize the current inbox view.
+        """
         context.add_message({
             "role": "user", 
-            "content": "Tell the user:  Hello, how can I assist with your emails today?\nDo NOT provide further explanation."
+            "content": introduction
         })
 
         await task.queue_frames([LLMRunFrame()])
@@ -232,11 +256,11 @@ async def run_bot(transport: BaseTransport):
     await runner.run(task)
 
 
-async def run_bot_session(room_url: str, token: str):
+async def run_bot_session(room_url: str, token: str, grant_id: str):
     transport = DailyTransport(
         room_url,
         token,
         "Flame",
         DailyParams(audio_in_enabled=True, audio_out_enabled=True),
     )
-    await run_bot(transport)
+    await run_bot(transport, grant_id)

@@ -19,11 +19,11 @@ from server import nylas_client
 load_dotenv(override=True)
 
 
-def run_attachment_agent(attachment_id: str, message_id: str, query: str) -> str:
+def run_attachment_agent(attachment_id: str, message_id: str, query: str, grant_id: str) -> str:
     logger.debug(f"attachment_agent: starting | attachment_id={attachment_id} message_id={message_id}")
 
     attachment_meta = nylas_client.client.attachments.find(
-        nylas_client.GRANT_ID,
+        grant_id,
         attachment_id,
         query_params={"message_id": message_id},
     )
@@ -33,7 +33,7 @@ def run_attachment_agent(attachment_id: str, message_id: str, query: str) -> str
     filename = attachment_meta.data.filename
     logger.debug(f"attachment_agent: content_type={content_type} mime_type={mime_type} filename={filename}")
 
-    attachment_bytes = nylas_client.download_attachment(attachment_id, message_id)
+    attachment_bytes = nylas_client.download_attachment(attachment_id, message_id, grant_id)
     logger.debug(f"attachment_agent: download_attachment done | size={len(attachment_bytes)} bytes")
 
     if mime_type.startswith("image/"):

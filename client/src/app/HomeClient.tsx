@@ -9,7 +9,7 @@ export default function HomeClient() {
       transportType="daily"
       startBotParams={{ endpoint: '/api/connect' }}
       initDevicesOnMount={true}
-      connectOnMount={true}
+      connectOnMount={false}
     >
       {({ handleConnect, handleDisconnect }) => (
         <App onConnect={handleConnect} onDisconnect={handleDisconnect} />
