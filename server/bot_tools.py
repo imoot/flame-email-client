@@ -1,15 +1,12 @@
 import asyncio
-import os
 import uuid
 from contextvars import ContextVar
 
-import httpx
 from loguru import logger
 from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
 from pipecat.services.llm_service import FunctionCallParams
 from server.attachment_agent import run_attachment_agent
-
-BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
+from server.nylas_client import list_messages, get_message, send_email, delete_email
 
 _grant_id: ContextVar[str] = ContextVar("grant_id", default="")
 
@@ -96,16 +93,14 @@ class ListViewController:
         await self._fetch_and_navigate(params.llm.queue_frame, page_token=page_token, page=self._current_page, result_callback=params.result_callback)
 
     async def _fetch_page(self, page_token: str | None) -> dict:
-        qp: dict = {"limit": 10, **self._query_params}
-        if page_token:
-            qp["page_token"] = page_token
+        loop = asyncio.get_running_loop()
+        grant_id = _grant_id.get()
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.get(f"{BACKEND_URL}/messages", params=qp, headers={"X-Grant-ID": _grant_id.get()})
-                resp.raise_for_status()
-                return resp.json()
+            return await loop.run_in_executor(
+                None, lambda: list_messages(grant_id, limit=10, page_token=page_token, **self._query_params)
+            )
         except Exception as e:
-            logger.error(f"list view backend error: {e}")
+            logger.error(f"list view error: {e}")
             return {"messages": [], "next_cursor": None}
 
     async def _fetch_and_navigate(self, queue_frame_fn, page_token: str | None, page: int, result_callback=None) -> dict:
@@ -157,13 +152,12 @@ async def show_message_view(
     Args:
         message_id: The ID of the message to display
     """
+    loop = asyncio.get_running_loop()
+    grant_id = _grant_id.get()
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(f"{BACKEND_URL}/messages/{message_id}", headers={"X-Grant-ID": _grant_id.get()})
-            resp.raise_for_status()
-            message = resp.json()
+        message = await loop.run_in_executor(None, lambda: get_message(grant_id, message_id))
     except Exception as e:
-        logger.error(f"show_message_view backend error: {e}")
+        logger.error(f"show_message_view error: {e}")
         message = {}
 
     await params.llm.queue_frame(RTVIServerMessageFrame(
@@ -251,19 +245,22 @@ async def send_message(
                 return []
             return [{"name": "", "email": e.strip()} for e in field_val.split(",") if e.strip()]
 
-        payload = {
-            "to": parse_recipients(to),
-            "cc": parse_recipients(cc),
-            "bcc": parse_recipients(bcc),
-            "subject": subject,
-            "body": body,
-        }
+        loop = asyncio.get_running_loop()
+        grant_id = _grant_id.get()
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.post(f"{BACKEND_URL}/messages", json=payload, headers={"X-Grant-ID": _grant_id.get()})
-                resp.raise_for_status()
+            await loop.run_in_executor(
+                None,
+                lambda: send_email(
+                    grant_id,
+                    to=parse_recipients(to),
+                    cc=parse_recipients(cc),
+                    bcc=parse_recipients(bcc),
+                    subject=subject,
+                    body=body,
+                ),
+            )
         except Exception as e:
-            logger.error(f"send_message backend error: {e}")
+            logger.error(f"send_message error: {e}")
         await params.result_callback({"result": "Message sent successfully.", "instruction": "This action may have caused the current view to become stale.  Update the current view for the user."})
     else:
         await params.result_callback({"result": "Send message action cancelled."})
@@ -292,12 +289,12 @@ async def delete_message(
     _pending_confirmations.pop(confirm_id, None)
 
     if confirmed:
+        loop = asyncio.get_running_loop()
+        grant_id = _grant_id.get()
         try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.delete(f"{BACKEND_URL}/messages/{message_id}", headers={"X-Grant-ID": _grant_id.get()})
-                resp.raise_for_status()
+            await loop.run_in_executor(None, lambda: delete_email(grant_id, message_id))
         except Exception as e:
-            logger.error(f"delete_message backend error: {e}")
+            logger.error(f"delete_message error: {e}")
         await params.result_callback({"result": "Message deleted successfully.", "instruction": "This action may have caused the current view to become stale.  Update the current view for the user."})
     else:
         await params.result_callback({"result": "Delete message action cancelled."})

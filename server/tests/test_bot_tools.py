@@ -16,24 +16,26 @@ from server.bot_tools import (
 TEST_GRANT_ID = "test-grant-id"
 
 
-async def test_show_list_view_calls_backend_and_pushes_frame():
+async def test_show_list_view_calls_nylas_and_pushes_frame():
     set_grant_id(TEST_GRANT_ID)
     params = MagicMock()
     params.llm.queue_frame = AsyncMock()
     params.result_callback = AsyncMock()
 
     mock_response = {"messages": [{"id": "m1", "subject": "Hello"}], "next_cursor": None}
-    with patch("server.bot_tools.httpx.AsyncClient") as mock_http:
-        mock_get = AsyncMock(
-            return_value=MagicMock(json=lambda: mock_response, raise_for_status=lambda: None)
-        )
-        mock_http.return_value.__aenter__.return_value.get = mock_get
-        controller = ListViewController()
-        await controller.show_list_view(params, query_label="Inbox", in_folder="inbox")
+    with patch("server.nylas_client.client") as mock_client:
+        mock_result = MagicMock()
+        mock_result.data = []
+        mock_result.next_cursor = None
+        mock_client.messages.list.return_value = mock_result
 
-    # Verify X-Grant-ID header was passed
-    call_kwargs = mock_get.call_args[1]
-    assert call_kwargs.get("headers", {}).get("X-Grant-ID") == TEST_GRANT_ID
+        with patch("server.bot_tools.list_messages", return_value=mock_response) as mock_list:
+            controller = ListViewController()
+            await controller.show_list_view(params, query_label="Inbox", in_folder="inbox")
+
+        # Verify grant_id was passed
+        call_args = mock_list.call_args
+        assert call_args[0][0] == TEST_GRANT_ID
 
     params.llm.queue_frame.assert_called_once()
     pushed = params.llm.queue_frame.call_args[0][0]
@@ -56,10 +58,7 @@ async def test_send_message_confirmed():
         _confirmation_results[confirm_id] = True
         _pending_confirmations[confirm_id].set()
 
-    with patch("server.bot_tools.httpx.AsyncClient") as mock_http:
-        mock_http.return_value.__aenter__.return_value.post = AsyncMock(
-            return_value=MagicMock(raise_for_status=lambda: None)
-        )
+    with patch("server.bot_tools.send_email") as mock_send:
         asyncio.create_task(simulate_confirm())
         await send_message(params, to="bob@example.com", subject="Hi", body="Hello")
 
@@ -102,10 +101,7 @@ async def test_delete_message_confirmed():
         _confirmation_results[confirm_id] = True
         _pending_confirmations[confirm_id].set()
 
-    with patch("server.bot_tools.httpx.AsyncClient") as mock_http:
-        mock_http.return_value.__aenter__.return_value.delete = AsyncMock(
-            return_value=MagicMock(raise_for_status=lambda: None)
-        )
+    with patch("server.bot_tools.delete_email") as mock_delete:
         asyncio.create_task(simulate_confirm())
         await delete_message(params, message_id="m1", subject="Re: Lunch")
 

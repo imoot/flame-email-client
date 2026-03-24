@@ -12,10 +12,6 @@ services:
   client:
     build:
       context: ./client
-      args:
-        # NEXT_PUBLIC_API_URL is inlined at build time — points to the server
-        # as seen from the user's browser, so use localhost (not the service name).
-        NEXT_PUBLIC_API_URL: http://localhost:8000
     ports:
       - "3000:3000"
     environment:

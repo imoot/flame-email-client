@@ -41,7 +41,13 @@ flame/
 │           ├── page.tsx
 │           ├── globals.css
 │           ├── api/connect/
-│           │   └── route.ts       # Proxies bot start requests to /start
+│           │   └── route.ts       # Reads nylas_grant_id cookie, proxies /start
+│           ├── api/auth/authorize/
+│           │   └── route.ts       # Redirects popup to Nylas OAuth URL
+│           ├── api/auth/callback/
+│           │   └── route.ts       # Exchanges code, sets cookie, closes popup
+│           ├── api/auth/status/
+│           │   └── route.ts       # Returns {authenticated: boolean}
 │           └── components/
 │               ├── App.tsx
 │               ├── ListView.tsx
@@ -60,16 +66,17 @@ flame/
 
 ### Startup sequence
 
-1. The Next.js app mounts and fetches `GET /messages?in_folder=inbox&limit=10` directly from the backend to populate the initial inbox list view. The response includes `next_cursor`; if non-null, the UI sets `has_more=true` so the pagination footer appears.
-2. When the user clicks **Connect**, the frontend `POST`s to `/api/connect`.
-3. The Next.js route handler (`client/src/app/api/connect/route.ts`) forwards the request to `BOT_START_URL` — the FastAPI server's `POST /start` endpoint.
-4. `POST /start` creates a Daily WebRTC room via `DailyRESTHelper`, mints a user token and a bot token, fires `run_bot_session(room_url, bot_token)` as an asyncio background task, and returns `{room_url, token: user_token}` to the frontend.
-5. The browser joins the Daily room using the returned credentials.
-6. `on_client_connected` fires in `server/bot.py` → fetches the inbox from `GET /messages` → injects it into the LLM context → the LLM greets the user.
+1. The Next.js app mounts → `GET /api/auth/status` checks for a `nylas_grant_id` HttpOnly cookie.
+2. **If unauthenticated:** shows a "Connect Email Account" button. Clicking opens a popup to `/api/auth/authorize`, which redirects to the Nylas hosted OAuth page. After the user signs in, Nylas redirects the popup to `/api/auth/callback?code=XXX`. The Next.js callback route exchanges the code for a `grant_id`, sets the `nylas_grant_id` cookie, then posts `nylas_auth_complete` to the parent window and closes.
+3. **If authenticated** (cookie present on load, or just set by the OAuth popup): the frontend auto-triggers Pipecat connect.
+4. `POST /api/connect` (Next.js route handler) reads the `nylas_grant_id` cookie and POSTs `{grant_id}` to `BOT_START_URL`.
+5. `POST /start` (FastAPI) creates a Daily WebRTC room via `DailyRESTHelper`, mints a user token and a bot token, fires `run_bot_session(room_url, bot_token, grant_id)` as an asyncio background task, and returns `{room_url, token: user_token}` to the frontend.
+6. The browser joins the Daily room using the returned credentials.
+7. `on_client_connected` fires in `server/bot.py` → calls `list_view_controller.load_initial_inbox(task)`, which fetches the inbox from `GET /messages` (with `X-Grant-ID` header), sends an RTVI `navigate` frame to populate the frontend list view, and injects the data into the LLM context → the LLM greets the user.
 
 ### Bot session lifecycle (`server/main.py` + `server/bot.py`)
 
-`POST /start` in `server/main.py` is the entry point for each user session. It delegates to `run_bot_session(room_url, token)` in `server/bot.py`, which instantiates a `DailyTransport` and calls `run_bot(transport)`. The `DailyRESTHelper` is initialised once at server startup inside a FastAPI lifespan context manager and shared across all sessions.
+`POST /start` in `server/main.py` is the entry point for each user session. It delegates to `run_bot_session(room_url, token, grant_id)` in `server/bot.py`, which instantiates a `DailyTransport` and calls `run_bot(transport, grant_id)`. The `DailyRESTHelper` is initialised once at server startup inside a FastAPI lifespan context manager and shared across all sessions.
 
 Multiple concurrent sessions are supported — each gets its own Daily room, its own `PipelineTask`, and its own set of `asyncio.Event` objects for confirmation flows.
 
@@ -136,7 +143,7 @@ Routes on `content_type`:
 
 ### Email API (`server/main.py` + `server/nylas_client.py`)
 
-A thin FastAPI wrapper over the Nylas v3 Python SDK. All calls use `identifier=GRANT_ID`. The `from_` attribute on Nylas message objects maps to the `from` key in API responses.
+A thin FastAPI wrapper over the Nylas v3 Python SDK. All email endpoints require an `X-Grant-ID` request header; the grant ID originates from the Nylas OAuth flow and is passed from the bot to the API on every request. The `from_` attribute on Nylas message objects maps to the `from` key in API responses.
 
 `GET /messages` accepts an optional `page_token` query parameter (the Nylas cursor returned as `next_cursor` in a previous response). The response shape is `{messages: [...], next_cursor: str | null}` — `next_cursor` is `null` when no further pages exist. The bot's `ListViewController` passes this cursor forward/backward transparently; the frontend only receives a `page` number and `has_more` boolean via the RTVI `navigate` frame.
 
@@ -158,13 +165,16 @@ Edit `server/.env` and replace the placeholder values:
 
 ```
 NYLAS_API_KEY=your_nylas_api_key
-NYLAS_GRANT_ID=your_nylas_grant_id
+NYLAS_CLIENT_ID=your_nylas_client_id
+NYLAS_REDIRECT_URI=http://localhost:3000/api/auth/callback
 OPENAI_API_KEY=your_openai_api_key
 LLM_MODEL_NAME=your-model-type
 DEEPGRAM_API_KEY=your_deepgram_api_key
 DAILY_API_KEY=your_daily_api_key
 CARTESIA_API_KEY=your_cartesia_api_key
 ```
+
+> **Nylas OAuth setup:** `NYLAS_CLIENT_ID` is found in your Nylas application settings at [app.nylas.com](https://app.nylas.com). You must also add `http://localhost:3000/api/auth/callback` as an allowed redirect URI in the same application settings before the OAuth flow will work.
 
 Create `client/.env` with the following (these defaults work for local development without any changes):
 
@@ -253,7 +263,8 @@ When running via Docker Compose, all server secrets are read from `.env` at the 
 | Variable | Description |
 |---|---|
 | `NYLAS_API_KEY` | Nylas API key |
-| `NYLAS_GRANT_ID` | Grant ID of the connected email account |
+| `NYLAS_CLIENT_ID` | Nylas application client ID (from app.nylas.com) |
+| `NYLAS_REDIRECT_URI` | OAuth callback URI (default: `http://localhost:3000/api/auth/callback`) |
 | `OPENAI_API_KEY` | OpenAI API key (LLM + attachment agent) |
 | `LLM_MODEL_NAME` | OpenAI model name |
 | `DEEPGRAM_API_KEY` | Deepgram API key (STT) |

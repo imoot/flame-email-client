@@ -55,7 +55,6 @@ Copy `.env.example` to `.env` (root for Docker, `server/.env` and `client/.env` 
 For local client dev, also set in `client/.env`:
 ```
 BOT_START_URL=http://localhost:8000/start
-NEXT_PUBLIC_API_URL=http://localhost:8000
 ```
 
 ## Architecture
