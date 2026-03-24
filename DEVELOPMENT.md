@@ -17,7 +17,6 @@ flame/
 │   ├── .env
 │   └── tests/
 │       ├── conftest.py
-│       ├── test_routes.py
 │       ├── test_bot_gate.py
 │       ├── test_bot_tools.py
 │       ├── test_attachment_agent.py
@@ -72,7 +71,7 @@ flame/
 4. `POST /api/connect` (Next.js route handler) reads the `nylas_grant_id` cookie and POSTs `{grant_id}` to `BOT_START_URL`.
 5. `POST /start` (FastAPI) creates a Daily WebRTC room via `DailyRESTHelper`, mints a user token and a bot token, fires `run_bot_session(room_url, bot_token, grant_id)` as an asyncio background task, and returns `{room_url, token: user_token}` to the frontend.
 6. The browser joins the Daily room using the returned credentials.
-7. `on_client_connected` fires in `server/bot.py` → calls `list_view_controller.load_initial_inbox(task)`, which fetches the inbox from `GET /messages` (with `X-Grant-ID` header), sends an RTVI `navigate` frame to populate the frontend list view, and injects the data into the LLM context → the LLM greets the user.
+7. `on_client_connected` fires in `server/bot.py` → calls `list_view_controller.load_initial_inbox(task)`, which fetches the inbox by calling `list_messages()` from `nylas_client` directly, sends an RTVI `navigate` frame to populate the frontend list view, and injects the data into the LLM context → the LLM greets the user.
 
 ### Bot session lifecycle (`server/main.py` + `server/bot.py`)
 
@@ -125,15 +124,15 @@ The three list-view tools are methods on `ListViewController`, a per-session cla
 
 | Tool | What it does | Result passed to callback |
 |---|---|---|
-| `show_list_view` | Resets pagination; fetches page 1 from `GET /messages`; sends a `navigate` frame with `page=1` and `has_more` | `{messages, page, has_more}` |
+| `show_list_view` | Resets pagination; calls `list_messages()` from `nylas_client`; sends a `navigate` frame with `page=1` and `has_more` | `{messages, page, has_more}` |
 | `show_next_page` | Fetches next page using stored cursor; sends `navigate` frame | `{messages, page, has_more}` |
 | `show_previous_page` | Fetches previous page using stored cursor history; sends `navigate` frame | `{messages, page, has_more}` |
-| `show_message_view` | Fetches `GET /messages/{id}`, sends a `navigate` frame | `"success"` |
+| `show_message_view` | Calls `get_message()` from `nylas_client`, sends a `navigate` frame | `"success"` |
 | `show_composition_view` | Sends a `navigate` frame with an empty or pre-filled draft | `"success"` |
 | `update_composition` | Sends an `update_draft` frame to update one field | `"success"` |
-| `send_message` | Sends `confirm_send`, awaits confirmation, then `POST /messages` | `"Message sent."` or `"Message cancelled."` |
-| `delete_message` | Sends `confirm_delete`, awaits confirmation, then `DELETE /messages/{id}` | `"Message deleted."` or `"Deletion cancelled."` |
-| `ask_attachment_agent` | `POST /attachments/query`; an `on_function_calls_started` handler in `bot.py` speaks a loading message before the tool runs | answer text |
+| `send_message` | Sends `confirm_send`, awaits confirmation, then calls `send_email()` from `nylas_client` | `"Message sent."` or `"Message cancelled."` |
+| `delete_message` | Sends `confirm_delete`, awaits confirmation, then calls `delete_email()` from `nylas_client` | `"Message deleted."` or `"Deletion cancelled."` |
+| `ask_attachment_agent` | Runs `run_attachment_agent` in an executor; an `on_function_calls_started` handler in `bot.py` speaks a loading message before the tool runs | answer text |
 
 ### Attachment agent (`server/attachment_agent.py`)
 
@@ -141,11 +140,11 @@ Routes on `content_type`:
 - **Image** (`image/*`) — encodes bytes as base64 and passes directly to the OpenAI model as a multimodal message.
 - **Document** (everything else) — partitions with Unstructured, chunks by title, embeds with `text-embedding-3-small`, stores in an in-memory FAISS index, and answers via a RAG chain.
 
-### Email API (`server/main.py` + `server/nylas_client.py`)
+### Email operations (`server/nylas_client.py`)
 
-A thin FastAPI wrapper over the Nylas v3 Python SDK. All email endpoints require an `X-Grant-ID` request header; the grant ID originates from the Nylas OAuth flow and is passed from the bot to the API on every request. The `from_` attribute on Nylas message objects maps to the `from` key in API responses.
+A thin wrapper over the Nylas v3 Python SDK. The four email functions (`list_messages`, `get_message`, `send_email`, `delete_email`) are called directly from `bot_tools.py` via `asyncio.get_running_loop().run_in_executor()`, keeping the async event loop unblocked. The `from_` attribute on Nylas message objects maps to the `from` key in the returned dicts.
 
-`GET /messages` accepts an optional `page_token` query parameter (the Nylas cursor returned as `next_cursor` in a previous response). The response shape is `{messages: [...], next_cursor: str | null}` — `next_cursor` is `null` when no further pages exist. The bot's `ListViewController` passes this cursor forward/backward transparently; the frontend only receives a `page` number and `has_more` boolean via the RTVI `navigate` frame.
+`list_messages` accepts an optional `page_token` parameter (the Nylas cursor returned as `next_cursor` in a previous call). The return shape is `{messages: [...], next_cursor: str | null}` — `next_cursor` is `None` when no further pages exist. The bot's `ListViewController` passes this cursor forward/backward transparently; the frontend only receives a `page` number and `has_more` boolean via the RTVI `navigate` frame.
 
 ---
 
@@ -181,11 +180,10 @@ Create `client/.env` with the following (these defaults work for local developme
 ```bash
 cat > client/.env <<'EOF'
 BOT_START_URL=http://localhost:8000/start
-NEXT_PUBLIC_API_URL=http://localhost:8000
 EOF
 ```
 
-> **Note:** `BOT_START_URL` is read server-side by the Next.js route handler; `NEXT_PUBLIC_API_URL` is inlined into the browser bundle at build time. Both point to `localhost:8000` for local runs. Do not commit either `.env` file — only `.env.example` is tracked.
+> **Note:** `BOT_START_URL` is read server-side by the Next.js route handler. Do not commit the `.env` file — only `.env.example` is tracked.
 
 **2. Start the backend:**
 
@@ -225,13 +223,12 @@ uv run pytest tests/ -v
 
 **What is tested:**
 
-- `test_routes.py` — all FastAPI endpoints via `httpx.AsyncClient` with a mocked Nylas client. Covers happy paths and the 404 error case.
 - `test_bot_gate.py` — verifies `PushToTalkGate` suppresses audio when closed, opens on a `push_to_talk` start message, passes audio when open, and closes on stop.
-- `test_bot_tools.py` — verifies `ListViewController.show_list_view` calls the backend, pushes a `navigate` frame with `page` and `has_more`, and calls `result_callback` with the page data; `send_message` and `delete_message` are tested for both confirmed and cancelled paths; `ask_attachment_agent` calls `result_callback` with the answer text.
+- `test_bot_tools.py` — verifies `ListViewController.show_list_view` calls `list_messages` from `nylas_client`, pushes a `navigate` frame with `page` and `has_more`, and calls `result_callback` with the page data; `send_message` and `delete_message` are tested for both confirmed and cancelled paths; `ask_attachment_agent` calls `result_callback` with the answer text.
 - `test_attachment_agent.py` — RAG document pipeline, multimodal image path, and the image/document routing branch.
-- `test_nylas_client.py` — verifies the module exports the expected names.
+- `test_nylas_client.py` — verifies `list_messages`, `get_message`, `send_email`, and `delete_email` call the Nylas SDK with the correct arguments and return the expected shapes.
 
-The `mock_nylas` fixture in `conftest.py` patches `server.nylas_client.client`, which propagates to `server.main` and `server.attachment_agent` through their imports. Bot tool tests patch `server.bot_tools.httpx.AsyncClient` to intercept HTTP calls to the email API.
+The `mock_nylas` fixture in `conftest.py` patches `server.nylas_client.client`, which is used by the email functions and `server.attachment_agent`. Bot tool tests patch `server.bot_tools.list_messages`, `send_email`, and `delete_email` directly.
 
 The tool tests drive the `asyncio.Event` confirmation pattern by creating a background task that fires the event after a short sleep.
 
@@ -279,4 +276,123 @@ These are set automatically by `docker-compose.yml` when running via Docker.
 | Variable | Description |
 |---|---|
 | `BOT_START_URL` | URL the Next.js route handler POSTs to start a bot session (default: `http://localhost:8000/start`; Docker: `http://server:8000/start`) |
-| `NEXT_PUBLIC_API_URL` | Public URL of the backend as seen from the browser (default: `http://localhost:8000`) |
+
+---
+
+## Deploying to AWS (Terraform)
+
+### Directory structure
+
+```
+terraform/
+├── main.tf                  # Root module — wires all modules together
+├── variables.tf             # All input variables
+├── outputs.tf               # app_url, ecr URLs, ECS cluster/service names
+├── versions.tf              # AWS provider ~> 5.50, Terraform >= 1.6; S3 backend stub
+├── terraform.tfvars         # Non-sensitive config (region, domain, LLM_MODEL_NAME) — committed
+├── secrets.tfvars.example   # Template for secrets.tfvars — never commit secrets.tfvars
+└── modules/
+    ├── networking/   VPC (10.0.0.0/16); 2 public subnets (ALB, NAT GW) + 2 private subnets
+    │                 (ECS tasks); VPC endpoints for ECR, S3, Secrets Manager, and CloudWatch
+    │                 to avoid NAT data transfer costs for internal AWS service traffic
+    ├── ecr/          flame-backend and flame-frontend ECR repositories; lifecycle policy
+    │                 retains last 10 images (backend image is ~1–2 GB)
+    ├── secrets/      flame/backend Secrets Manager secret: NYLAS_API_KEY, NYLAS_CLIENT_ID,
+    │                 OPENAI_API_KEY, DEEPGRAM_API_KEY, CARTESIA_API_KEY, DAILY_API_KEY
+    │                 flame/frontend secret: BOT_START_URL only
+    ├── iam/          ECS execution role: AmazonECSTaskExecutionRolePolicy +
+    │                 secretsmanager:GetSecretValue scoped to both secret ARNs
+    │                 ECS task role: CloudWatch Logs write access
+    ├── alb/          Public ALB in public subnets; ACM certificate for app.yourdomain.com
+    │                 (DNS validation via Route 53); HTTPS listener (TLS termination,
+    │                 ELBSecurityPolicy-TLS13-1-2-2021-06); HTTP listener redirects to HTTPS;
+    │                 target groups use target_type="ip" (required for Fargate awsvpc mode);
+    │                 listener rule priority 10 routes /start and /auth/* to backend TG;
+    │                 default action routes everything else to frontend TG;
+    │                 health check for backend uses GET /docs (FastAPI auto-page)
+    ├── ecs/          ECS cluster (Container Insights enabled); backend Fargate task
+    │                 (1 vCPU / 2 GB — headroom for unstructured + tesseract); frontend
+    │                 Fargate task (0.5 vCPU / 1 GB); both services run in private subnets
+    │                 with assign_public_ip=false; lifecycle ignore_changes=[task_definition]
+    │                 allows CI/CD image updates without Terraform drift
+    └── dns/          Route 53 A alias: app.yourdomain.com → ALB
+```
+
+### Environment variables in AWS
+
+| Variable | Where | How |
+|---|---|---|
+| `NYLAS_API_KEY`, `NYLAS_CLIENT_ID`, `OPENAI_API_KEY`, `DEEPGRAM_API_KEY`, `CARTESIA_API_KEY`, `DAILY_API_KEY` | Backend ECS task | Injected from `flame/backend` Secrets Manager secret at container start |
+| `BOT_START_URL` | Frontend ECS task | Injected from `flame/frontend` Secrets Manager secret; value = `http://<alb_dns>/start` |
+| `DAILY_API_URL` | Backend ECS task | Plain `environment` block in task definition (`https://api.daily.co/v1`) |
+| `LLM_MODEL_NAME` | Backend ECS task | Plain `environment` block; set in `terraform.tfvars` (default: `gpt-4o-mini`) |
+| `NYLAS_REDIRECT_URI` | Backend ECS task | Plain `environment` block; set in `terraform.tfvars` |
+
+### Deploy sequence
+
+**1. One-time backend setup** — create an S3 bucket for Terraform state and a `backend.hcl` file (gitignored):
+
+```
+bucket = "my-terraform-state-bucket"
+key    = "flame/terraform.tfstate"
+region = "us-east-1"
+```
+
+**2. Configure variables**
+
+```bash
+cp terraform/secrets.tfvars.example terraform/secrets.tfvars
+# Fill in all API keys in secrets.tfvars
+# Update terraform/terraform.tfvars with your domain_name and nylas_redirect_uri
+```
+
+**3. Initialise and apply**
+
+```bash
+cd terraform
+terraform init -backend-config=backend.hcl
+terraform apply -var-file=secrets.tfvars
+```
+
+First apply takes ~10 minutes: ACM certificate DNS validation can take up to 10 min. Subsequent applies are fast.
+
+**4. Build and push Docker images**
+
+```bash
+aws ecr get-login-password --region us-east-1 \
+  | docker login --username AWS --password-stdin \
+    $(terraform output -raw ecr_backend_url | cut -d/ -f1)
+
+docker build -t $(terraform output -raw ecr_backend_url):latest ../server
+docker build -t $(terraform output -raw ecr_frontend_url):latest ../client
+docker push $(terraform output -raw ecr_backend_url):latest
+docker push $(terraform output -raw ecr_frontend_url):latest
+```
+
+**5. Redeploy ECS services**
+
+```bash
+aws ecs update-service \
+  --cluster $(terraform output -raw ecs_cluster_name) \
+  --service $(terraform output -raw backend_service_name) \
+  --force-new-deployment
+
+aws ecs update-service \
+  --cluster $(terraform output -raw ecs_cluster_name) \
+  --service $(terraform output -raw frontend_service_name) \
+  --force-new-deployment
+```
+
+### Key architectural decisions
+
+**Why ECS Fargate, not Lambda**
+
+`POST /start` calls `background_tasks.add_task(run_bot_session, ...)`, which spawns an asyncio coroutine that blocks on `await runner.run(task)` for the full duration of the user's WebRTC session. Lambda terminates the process immediately after returning the HTTP response, destroying all in-memory bot state: the `asyncio.Event` objects in `_pending_confirmations` / `_confirmation_results` (used by the send/delete confirmation flow) and the `ListViewController._cursor_stack` (per-session pagination). ECS Fargate keeps the process alive continuously.
+
+**`BOT_START_URL` uses the internal ALB DNS**
+
+The Next.js server-side route handlers POST to `http://<alb_dns>/...` directly. Using the public `app.yourdomain.com` URL would route out through the NAT Gateway and back — the internal ALB DNS keeps these calls VPC-local. The ALB listener rule (priority 10) routes `/start` and `/auth/*` directly to the backend target group.
+
+**Backend `desired_count = 1`**
+
+The `_pending_confirmations` dict in `server/bot_tools.py` is an in-memory Python dict. If multiple backend ECS tasks are running, a `confirm_result` RTVI message from the browser may be load-balanced to a different task than the one holding the `asyncio.Event` for that session — the event will never fire. To scale beyond 1, enable ALB sticky sessions (cookie-based) so that all requests for a given browser session always reach the same task.

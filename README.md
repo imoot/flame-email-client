@@ -112,3 +112,5 @@ Browser (Next.js)  ←── WebRTC (Daily) ───→  FastAPI Server (main.p
 - The **frontend** renders the current view (inbox list, message, or composition) and streams audio via WebRTC.
 - The **server** runs both the Pipecat voice pipeline and the email API in a single process. When the frontend connects, the server creates a Daily WebRTC room and spins up a bot session as an asyncio background task.
 - The **bot** pipeline runs Deepgram STT → OpenAI LLM with tools → Cartesia TTS, and communicates UI changes to the browser via RTVI messages over the WebRTC data channel. Tool logic lives in `server/bot_tools.py`; the pipeline wiring and event handlers live in `server/bot.py`.
+
+Flame can be deployed to AWS using the Terraform configuration in `terraform/`. It provisions ECS Fargate containers for both services behind an Application Load Balancer and API Gateway, with secrets stored in AWS Secrets Manager.

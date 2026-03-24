@@ -1,0 +1,8 @@
+# Copy this file to backend.hcl and fill in real values.
+# backend.hcl is gitignored — never commit it.
+#
+# Usage: terraform init -backend-config=backend.hcl
+
+bucket = "..."
+key    = "..."
+region = "..."

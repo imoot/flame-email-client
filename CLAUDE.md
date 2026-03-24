@@ -78,7 +78,7 @@ Browser joins Daily room via Pipecat client
   ↔ WebRTC audio + RTVI data channel
   ↔ Pipecat Bot (server/bot.py)
   → Pipecat pipeline: STT → LLM → TTS
-  → LLM tool calls → HTTP (with X-Grant-ID header) → FastAPI email routes → Nylas → Gmail/Outlook
+  → LLM tool calls → nylas_client functions (run_in_executor) → Nylas → Gmail/Outlook
 ```
 
 ### Voice Pipeline (Pipecat, in `server/bot.py`)
@@ -132,11 +132,13 @@ Tools that need confirmation (`send_message`, `delete_message`) use an `asyncio.
 - `GET /auth/url` — returns Nylas hosted OAuth URL for the browser to redirect to
 - `GET /auth/exchange?code=` — exchanges OAuth code for grant_id; returns `{grant_id}`
 - `POST /start` — accepts `{grant_id}` in body; creates Daily room, mints tokens, launches bot as background task
-- `GET /messages` — list emails (requires `X-Grant-ID` header; supports filters: subject, from, to, folder, etc.; `page_token` for cursor pagination); returns `{messages, next_cursor}`
-- `GET /messages/{message_id}` — full message details (requires `X-Grant-ID` header)
-- `POST /messages` — send email (requires `X-Grant-ID` header)
-- `DELETE /messages/{message_id}` — delete email (requires `X-Grant-ID` header)
-- `POST /attachments/query` — RAG (documents) or multimodal (images) QA
+
+### Nylas Email Functions (`server/nylas_client.py`)
+Called directly from `bot_tools.py` via `run_in_executor` (no HTTP hop):
+- `list_messages(grant_id, ...)` — list emails with optional filters; returns `{messages, next_cursor}`
+- `get_message(grant_id, message_id)` — full message details
+- `send_email(grant_id, to, cc, bcc, subject, body)` — send email
+- `delete_email(grant_id, message_id)` — delete email
 
 ### Attachment Agent (`server/attachment_agent.py`)
 Routes attachment queries by type:
@@ -152,9 +154,9 @@ Manages three views (`list`, `message`, `composition`), dialog state, and authen
 |------|---------|
 | `server/bot.py` | Pipecat pipeline, tool registration, confirmation flows, RTVI handlers |
 | `server/bot_tools.py` | `ListViewController` class (pagination tools) + standalone LLM tools + confirmation state dicts |
-| `server/main.py` | FastAPI app — email API routes + `/start` bot launcher |
+| `server/main.py` | FastAPI app — auth routes + `/start` bot launcher |
 | `server/attachment_agent.py` | RAG + multimodal attachment QA |
-| `server/nylas_client.py` | Nylas SDK init + attachment download helper |
+| `server/nylas_client.py` | Nylas SDK init + email functions (`list_messages`, `get_message`, `send_email`, `delete_email`) + attachment download |
 | `client/src/app/components/App.tsx` | Main React component — view state, RTVI event handlers |
 | `client/src/app/api/connect/route.ts` | Next.js route handler: reads `nylas_grant_id` cookie, proxies to FastAPI `/start` with grant_id |
 | `client/src/app/api/auth/authorize/route.ts` | Fetches Nylas OAuth URL from backend and redirects popup to Nylas |
@@ -162,10 +164,39 @@ Manages three views (`list`, `message`, `composition`), dialog state, and authen
 | `client/src/app/api/auth/status/route.ts` | Returns `{authenticated: boolean}` by checking `nylas_grant_id` cookie |
 | `client/src/types.ts` | Shared TypeScript interfaces |
 
+## Terraform (AWS Deployment)
+
+The `terraform/` directory at the project root deploys both services to AWS ECS Fargate behind a single Application Load Balancer. The ALB terminates TLS and routes traffic by path: `/start` and `/auth/*` to the backend, everything else to the frontend.
+
+### Module map
+
+| Module | What it creates |
+|---|---|
+| `networking` | VPC, 2 public + 2 private subnets, IGW, NAT gateway, VPC endpoints (ECR, S3, Secrets Manager, CloudWatch) |
+| `ecr` | Two ECR repositories: `flame-backend`, `flame-frontend` |
+| `secrets` | Secrets Manager `flame/backend` (API keys) and `flame/frontend` (BOT_START_URL) |
+| `iam` | ECS execution role (ECR pull + `GetSecretValue`) + task role (CloudWatch Logs) |
+| `alb` | Public ALB; ACM certificate + DNS validation for `app.*`; HTTPS listener (TLS termination); HTTP→HTTPS redirect; listener rule priority 10 routes `/start`, `/auth/*` to backend TG; default routes to frontend TG; two target groups (`target_type = "ip"` — required for Fargate) |
+| `ecs` | ECS cluster; backend task def (1 vCPU / 2 GB, port 8000); frontend task def (0.5 vCPU / 1 GB, port 3000); Fargate services in private subnets |
+| `dns` | Route 53 A alias record: `app.*` → ALB |
+
+### Configuration files
+
+- `terraform/terraform.tfvars` — non-sensitive values (region, domain name, `LLM_MODEL_NAME`, `NYLAS_REDIRECT_URI`) — committed to source control
+- `terraform/secrets.tfvars` — API keys — **gitignored**, never committed; use `secrets.tfvars.example` as template
+- Apply: `terraform init -backend-config=backend.hcl && terraform apply -var-file=secrets.tfvars`
+
+### Key constraints
+
+- **`BOT_START_URL`** (in `flame/frontend` secret) is set to `http://<alb_dns>/start` — the Next.js server calls the backend directly through the internal ALB (HTTP, VPC-internal).
+- Bot tools call the Nylas API directly — there is no `BACKEND_URL` self-referential HTTP call.
+- **`backend_desired_count = 1`** — the `_pending_confirmations` dict in `bot_tools.py` is in-memory; scaling beyond 1 requires ALB sticky sessions.
+- ACM certificate for `app.*` is created in the `alb` module (same region as ECS — no us-east-1 constraint).
+
 ## Testing
 
 - Backend uses `pytest` with `asyncio_mode = auto` (see `server/pytest.ini`). Fixtures in `server/tests/conftest.py` provide `mock_nylas`.
 - Frontend uses Jest with `@testing-library/react`. Pipecat client is mocked in `client/src/__mocks__/@pipecat-ai/client-react.ts`.
 - Both test suites mock external services (Nylas, Daily, Deepgram, OpenAI).
-- Bot tool tests (`test_bot_tools.py`) import from `server.bot_tools` and patch `server.bot_tools.httpx.AsyncClient`. Each test calls `set_grant_id("test-grant-id")` before running and sets `params.result_callback = AsyncMock()`, asserting it was called with the expected result string.
-- Email endpoint tests pass `headers={"X-Grant-ID": "test-grant-id"}` on every request; tests also verify that omitting the header returns 401.
+- Bot tool tests (`test_bot_tools.py`) import from `server.bot_tools` and patch the `nylas_client` functions (`list_messages`, `send_email`, `delete_email`) directly. Each test calls `set_grant_id("test-grant-id")` before running and sets `params.result_callback = AsyncMock()`, asserting it was called with the expected result string.
+- Nylas client tests (`test_nylas_client.py`) patch `server.nylas_client.client` and verify each email function calls the SDK with the correct arguments and returns the expected shape.
